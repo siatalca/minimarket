@@ -4209,17 +4209,29 @@ body.dark #sales .sales-pending-empty {
     #products-panel .camera-scan-field > #product-code {
         flex: 0 1 240px;
     }
+
+    /* Modificar: los campos de código conservan su ancho natural (width: auto) en escritorio. */
+    #products-panel #modify .camera-scan-field > input {
+        flex: 0 1 auto;
+    }
 }
 
 /* En pantallas angostas la fila del código pasa a una columna para que quepan campo y botón. */
 @media (max-width: 640px) {
+    #products-panel .form-row.camera-scan-row,
     #products-panel #add .form-row.camera-scan-row,
-    #inventory-panel #inventory-nuevo-content .form-row.camera-scan-row {
+    #products-panel #modify .form-row.camera-scan-row,
+    #inventory-panel .form-row.camera-scan-row {
         grid-template-columns: minmax(0, 1fr);
     }
 
     .form-row.camera-scan-row > .camera-scan-field {
         flex-basis: 100%;
+    }
+
+    #products-panel #add .form-row.camera-scan-row > .camera-scan-field,
+    #products-panel #modify .form-row.camera-scan-row > .camera-scan-field {
+        justify-self: stretch;
     }
 }
 

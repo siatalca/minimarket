@@ -832,9 +832,10 @@ async function submitAccesoSiaLogin() {
     }
     const data = result.data;
     const username = String(usernameInput.value || '').trim();
-    // Limpia la sesión anterior (no la reserva de la caja ni su turno) y marca la sesión como Acceso SIA.
+    // Limpia la sesión anterior (no la reserva de la caja ni su turno) y marca la sesión sin caja con su modo
+    // ('sia' para admin_sia, 'sin_caja' para cajeros y administradores).
     window.MinimarketSessionReservation?.clearLocalAuth(localStorage, sessionStorage);
-    api.markSession(localStorage);
+    api.markSession(localStorage, data.modo_acceso);
     setSessionTokens(data.token, data.refresh_token);
     localStorage.setItem('user', username);
     localStorage.setItem('id_user', String(data.id));
@@ -844,9 +845,12 @@ async function submitAccesoSiaLogin() {
     localStorage.setItem('user_permissions', JSON.stringify(data.permisos || {}));
     persistLocalUserSessionSnapshot(username, data);
     if (passwordInput) passwordInput.value = '';
-    try {
-      await updateUser();
-    } catch (_) {}
+    // El acceso sin caja restringido no puede marcar el estado del usuario (ruta fuera de su lista).
+    if (!api.isSinCajaRestricted(localStorage)) {
+      try {
+        await updateUser();
+      } catch (_) {}
+    }
     window.location.href = 'home.php';
   } finally {
     if (submit) submit.disabled = false;

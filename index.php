@@ -223,7 +223,7 @@
             <input id="nombre_caja" type="text" value="Caja 1">
             <button>Guardar</button>
         </form>
-        <button type="button" class="acceso-sia-link" data-acceso-sia-open>Acceso SIA</button>
+        <button type="button" class="acceso-sia-link" data-acceso-sia-open>Entrar sin caja</button>
     </div>
     <!--fin agregar nueva caja-->
 
@@ -262,17 +262,17 @@
             <pre id="restricted-close-receipt" class="hidden"></pre>
             <button id="retry-restricted-print" class="hidden" type="button">Reintentar impresión</button>
         </section>
-        <button type="button" class="acceso-sia-link" data-acceso-sia-open>Acceso SIA</button>
+        <button type="button" class="acceso-sia-link" data-acceso-sia-open>Entrar sin caja</button>
     </div>
     <!--fin login-->
 
-    <!------------acceso SIA: soporte sin caja ni turno-->
+    <!------------entrar sin caja: productos e inventario (y Acceso SIA de soporte), sin caja ni turno-->
     <div id="acceso-sia" class="login-container hidden">
         <div class="login-brand">
             <img src="./img/cajero-automatico.png" alt="" class="acceso-sia-logo">
             <div class="login-brand-text">
-                <h1>Acceso SIA</h1>
-                <p>Soporte sin caja. No abre turno ni permite vender.</p>
+                <h1>Entrar sin caja</h1>
+                <p>Para revisar productos e inventario según tus permisos. No abre turno ni permite vender.</p>
             </div>
         </div>
         <form id="acceso-sia-form" novalidate>
@@ -289,13 +289,13 @@
 
     <script src="./js/session_reservation.js?v=20261124a"></script>
     <script src="./js/restricted_shift_close.js?v=20261007a"></script>
-    <script src="./js/acceso_sia.js?v=20261124a"></script>
-    <script src="./js/login.js?v=20261124a"></script>
+    <script src="./js/acceso_sia.js?v=20261205a"></script>
+    <script src="./js/login.js?v=20261205a"></script>
     <script src="./js/api_base.js?v=20261003a"></script>
     <script src="./js/product_name_display.js?v=20260923a"></script>
     <script src="./js/ticket_print_method.js?v=20261003b"></script>
     <script src="./js/html_escape.js?v=20261112a"></script>
-    <script src="./js/scripts.js?v=20261124a"></script>
+    <script src="./js/scripts.js?v=20261205b"></script>
 
 </body>
 

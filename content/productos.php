@@ -1,16 +1,16 @@
-<link rel="stylesheet" href="./css/panel.css?v=20261117a">
+<link rel="stylesheet" href="./css/panel.css?v=20261205a">
 
 <div id="products-panel" class="panel">
     <h1>Productos</h1>
 
     <nav class="panel-grid products-nav-grid">
-        <button class="btn" type="button" onclick="showSectioninventario('add')">Nuevo</button>
-        <button class="btn" type="button" onclick="showSectioninventario('modify')">Modificar</button>
-        <button class="btn" type="button" onclick="showSectioninventario('remove')">Eliminar</button>
-        <button class="btn" type="button" onclick="showSectioninventario('dep')">Departamentos</button>
-        <button class="btn" type="button" onclick="showSectioninventario('promo')">Promociones</button>
-        <button class="btn" type="button" onclick="showSectioninventario('import')">Importar / Exportar</button>
-        <button class="btn" type="button" onclick="showSectioninventario('catalog')">Cat&aacute;logo</button>
+        <button class="btn" type="button" data-sin-caja-area="product" data-sin-caja-key="add" onclick="showSectioninventario('add')">Nuevo</button>
+        <button class="btn" type="button" data-sin-caja-area="product" data-sin-caja-key="modify" onclick="showSectioninventario('modify')">Modificar</button>
+        <button class="btn" type="button" data-sin-caja-area="product" data-sin-caja-key="remove" onclick="showSectioninventario('remove')">Eliminar</button>
+        <button class="btn" type="button" data-sin-caja-area="product" data-sin-caja-key="dep" onclick="showSectioninventario('dep')">Departamentos</button>
+        <button class="btn" type="button" data-sin-caja-area="product" data-sin-caja-key="promo" onclick="showSectioninventario('promo')">Promociones</button>
+        <button class="btn" type="button" data-sin-caja-area="product" data-sin-caja-key="import" onclick="showSectioninventario('import')">Importar / Exportar</button>
+        <button class="btn" type="button" data-sin-caja-area="product" data-sin-caja-key="catalog" onclick="showSectioninventario('catalog')">Cat&aacute;logo</button>
     </nav>
 
     <section id="add" class="hidden product-section">
@@ -53,13 +53,16 @@
 
     <section id="modify" class="hidden product-section">
         <h3>Modificar producto</h3>
-        <div class="form-row">
-            <label>Escanear o buscar (c&oacute;digo o descripci&oacute;n)</label>
-            <input type="text" id="product-modify-search" list="product-search-options" placeholder="Escanea c&oacute;digo o escribe nombre y presiona Enter" onkeydown="if(event.key==='Enter'){event.preventDefault();loadProductForModify();}">
+        <div class="form-row camera-scan-row">
+            <label for="product-modify-search">Escanear o buscar (c&oacute;digo o descripci&oacute;n)</label>
+            <div class="camera-scan-field">
+                <input type="text" id="product-modify-search" list="product-search-options" placeholder="Escanea c&oacute;digo o escribe nombre y presiona Enter" onkeydown="if(event.key==='Enter'){event.preventDefault();loadProductForModify();}">
+                <button class="btn camera-scan-btn" type="button" data-camera-scan-target="product-modify-search" style="display:none;">Escanear c&aacute;mara</button>
+            </div>
         </div>
         <div id="product-modify-empty-state" class="product-status-box">Ingresa o escanea un c&oacute;digo para cargar el producto.</div>
         <div id="product-modify-form-body" class="hidden">
-            <div class="form-row"><label>C&oacute;digo de barras</label><input type="text" id="product-edit-code" placeholder="C&oacute;digo de barras"></div>
+            <div class="form-row camera-scan-row"><label for="product-edit-code">C&oacute;digo de barras</label><div class="camera-scan-field"><input type="text" id="product-edit-code" placeholder="C&oacute;digo de barras"><button class="btn camera-scan-btn" type="button" data-camera-scan-target="product-edit-code" style="display:none;">Escanear c&aacute;mara</button></div></div>
             <div class="form-row"><label>Descripci&oacute;n</label><input type="text" id="product-edit-name"></div>
             <div class="form-row">
                 <label>Se vende</label>
@@ -185,12 +188,15 @@
         <h3>Cat&aacute;logo de productos</h3>
         <div class="form-row form-actions">
             <button class="btn" type="button" onclick="loadCatalogTable()">Recargar cat&aacute;logo</button>
-            <button class="btn" type="button" onclick="editSelectedCatalogProduct()">Editar seleccionado</button>
-            <button class="btn" id="catalog-delete-selected-btn" type="button" onclick="deleteSelectedCatalogProducts()" disabled>Eliminar selecci&oacute;n (0)</button>
+            <button class="btn" type="button" data-sin-caja-area="product" data-sin-caja-key="modify" onclick="editSelectedCatalogProduct()">Editar seleccionado</button>
+            <button class="btn" id="catalog-delete-selected-btn" type="button" data-sin-caja-area="product" data-sin-caja-key="remove" onclick="deleteSelectedCatalogProducts()" disabled>Eliminar selecci&oacute;n (0)</button>
         </div>
-        <div class="form-row">
+        <div class="form-row camera-scan-row">
             <label for="catalog-search-input">Buscar por c&oacute;digo o descripci&oacute;n</label>
-            <input type="text" id="catalog-search-input" placeholder="Escribe c&oacute;digo o descripci&oacute;n" oninput="filterCatalogTable(this.value)">
+            <div class="camera-scan-field">
+                <input type="text" id="catalog-search-input" placeholder="Escribe c&oacute;digo o descripci&oacute;n" oninput="filterCatalogTable(this.value)">
+                <button class="btn camera-scan-btn" type="button" data-camera-scan-target="catalog-search-input" style="display:none;">Escanear c&aacute;mara</button>
+            </div>
         </div>
         <div class="product-table-wrap">
             <table class="venta-table product-table" style="margin:0;">

@@ -472,6 +472,7 @@ const REFRESH_TOKEN_STORAGE_KEY = 'refresh_token';
 const SESSION_KEEPALIVE_INTERVAL_MS = 5 * 60 * 1000;
 let refreshInFlightPromise = null;
 let lastAccessRefreshStatus = null;
+let lastAccessRefreshCode = '';
 let fetchAuthInterceptorInitialized = false;
 let sessionKeepAliveInitialized = false;
 
@@ -549,12 +550,14 @@ async function requestAccessTokenRefreshWith(refreshToken) {
         });
         lastAccessRefreshStatus = response.status;
         const data = await response.json().catch(() => ({}));
+        lastAccessRefreshCode = String(data?.code || '');
         if (!response.ok || !data?.token || !data?.refresh_token) {
             return null;
         }
         return data;
     } catch (_) {
         lastAccessRefreshStatus = 0;
+        lastAccessRefreshCode = '';
         return null;
     }
 }
@@ -566,16 +569,23 @@ function redirectIfAccesoSiaExpired() {
     if (!isAccesoSiaSessionActive() || lastAccessRefreshStatus !== 401 || accesoSiaExpiredRedirecting) return;
     if (isLoginBootstrapPage()) return;
     accesoSiaExpiredRedirecting = true;
-    handleSessionExpiredRedirect(window.MinimarketAccesoSia.EXPIRED_MESSAGE);
+    const api = window.MinimarketAccesoSia;
+    let message = isSinCajaRestrictedSession() ? api.SIN_CAJA_EXPIRED_MESSAGE : api.EXPIRED_MESSAGE;
+    if (lastAccessRefreshCode === 'USER_DISABLED') message = api.USER_DISABLED_MESSAGE;
+    handleSessionExpiredRedirect(message);
 }
 
+// Avisos de las respuestas 403 propias de las sesiones sin caja (sin caja, ruta fuera del acceso, sin permiso).
 function notifyAccesoSiaSinCaja(response) {
     if (!isAccesoSiaSessionActive() || response.status !== 403) return;
     response.clone().json()
         .then((data) => {
             if (window.MinimarketAccesoSia.isSinCajaError(response.status, data)) {
                 window.MinimarketAccesoSia.showSinCajaNotice(document, data.message);
+                return;
             }
+            const message = window.MinimarketAccesoSia.describeSessionError(response.status, data);
+            if (message) window.MinimarketAccesoSia.showNotice(document, message);
         })
         .catch(() => {});
 }
@@ -6016,6 +6026,34 @@ function isAccesoSiaSessionActive() {
     return Boolean(window.MinimarketAccesoSia?.isAccesoSiaSession(localStorage));
 }
 
+// Entrar sin caja de cajeros y administradores (M-058): solo productos e inventario según permisos.
+function isSinCajaRestrictedSession() {
+    return Boolean(window.MinimarketAccesoSia?.isSinCajaRestricted(localStorage));
+}
+
+// En el acceso sin caja, una subsección no permitida no se abre (aviso en vez de error del servidor).
+// Al entrar sin caja no se ven ventas: Movimientos oculta «Salidas por venta» y «Más vendidos»
+// (el servidor responde 403 SIN_CAJA_SIN_PERMISO a esos tipos y omite ventas en «Todos»).
+const SIN_CAJA_HIDDEN_MOVEMENT_TYPES = ['venta', 'top_sold'];
+function applySinCajaMovementTypeOptions() {
+    const select = document.getElementById('inventory-mov-type');
+    if (!select) return;
+    const hide = isSinCajaRestrictedSession();
+    Array.from(select.options).forEach((option) => {
+        if (!SIN_CAJA_HIDDEN_MOVEMENT_TYPES.includes(option.value)) return;
+        option.hidden = hide;
+        option.disabled = hide;
+    });
+    if (hide && SIN_CAJA_HIDDEN_MOVEMENT_TYPES.includes(select.value)) select.value = 'all';
+}
+
+function guardSinCajaSubsection(area, key) {
+    if (!isSinCajaRestrictedSession()) return true;
+    if (window.MinimarketAccesoSia.isAllowedInSession(localStorage, area, key)) return true;
+    window.MinimarketAccesoSia.showNotice(document, 'No tienes permiso para esta opción al entrar sin caja.');
+    return false;
+}
+
 function getActiveCajaCajero() {
     // Acceso SIA no tiene caja ni turno: nunca hay caja/cajero activo para vender.
     if (isAccesoSiaSessionActive()) return null;
@@ -7493,6 +7531,7 @@ function applySaleReceiptPolicy() {
 
 async function refreshSaleReceiptPolicy() {
     if (!document.getElementById('finalize-no-receipt-btn')) return;
+    if (isSinCajaRestrictedSession()) return;
     try {
         const response = await fetch(API_URL + 'api/sale-receipt-policy', { headers: withAuthHeaders() });
         if (response.ok) {
@@ -9848,7 +9887,7 @@ function fillInventoryMovementsTable(rows) {
         const tr = document.createElement('tr');
         const cells = [
             isTopSold ? '-' : String(row.fecha || ''),
-            row.caja_id ? `Caja ${row.caja_id}` : '-',
+            Number(row.sin_caja || 0) === 1 ? 'Sin caja' : (row.caja_id ? `Caja ${row.caja_id}` : '-'),
             String(row.codigo_barras || ''),
             String(row.producto_descripcion || ''),
             normalizeInventoryMovementTypeLabel(moveType),
@@ -9928,6 +9967,11 @@ async function loadInventoryMovements() {
     const to = String(document.getElementById('inventory-mov-to')?.value || '').trim();
     const caja = String(document.getElementById('inventory-mov-caja')?.value || 'all').trim() || 'all';
     const movementType = String(document.getElementById('inventory-mov-type')?.value || 'all').trim() || 'all';
+    if (isSinCajaRestrictedSession() && SIN_CAJA_HIDDEN_MOVEMENT_TYPES.includes(movementType)) {
+        applySinCajaMovementTypeOptions();
+        setInventoryMovementsFeedback('Las ventas no están disponibles al entrar sin caja.', 'warning');
+        return;
+    }
 
     if (!from || !to) {
         setInventoryMovementsFeedback('Debes seleccionar fecha desde y hasta.', 'warning');
@@ -10197,12 +10241,14 @@ async function saveInventoryChangesNow() {
                 precio_venta: salePrice,
                 movement_type: 'modificacion',
                 especificacion: movementNote,
-                caja_id: cajaId,
+                // El acceso sin caja no envía caja: el servidor lo registra como «sin caja».
+                ...(isSinCajaRestrictedSession() ? {} : { caja_id: cajaId }),
             }),
         });
         const data = await response.json().catch(() => ({}));
         if (!response.ok) {
-            setInventoryFeedback(data.error || data.message || 'No se pudo aplicar la reposicion.', 'error');
+            const sinCajaMessage = window.MinimarketAccesoSia?.describeSessionError(response.status, data);
+            setInventoryFeedback(sinCajaMessage || data.error || data.message || 'No se pudo aplicar la reposicion.', 'error');
             return;
         }
 
@@ -10277,6 +10323,11 @@ async function saveInventoryAdjustChangesNow() {
         setInventoryAdjustFeedback('La nueva existencia no puede ser negativa.', 'warning');
         return;
     }
+    if (isSinCajaRestrictedSession() && !movementNote) {
+        setInventoryAdjustFeedback('Escribe el motivo del ajuste: es obligatorio al entrar sin caja.', 'warning');
+        document.getElementById('inventory-adjust-note')?.focus();
+        return;
+    }
 
     try {
         const response = await fetch(API_URL + `api/productos/${encodeURIComponent(code)}/inventory`, {
@@ -10292,12 +10343,14 @@ async function saveInventoryAdjustChangesNow() {
                 precio_venta: salePrice,
                 movement_type: 'ajuste',
                 especificacion: movementNote || null,
-                caja_id: cajaId,
+                // El acceso sin caja no envía caja: el servidor lo registra como «sin caja».
+                ...(isSinCajaRestrictedSession() ? {} : { caja_id: cajaId }),
             }),
         });
         const data = await response.json().catch(() => ({}));
         if (!response.ok) {
-            setInventoryAdjustFeedback(data.error || data.message || 'No se pudo aplicar el ajuste.', 'error');
+            const sinCajaMessage = window.MinimarketAccesoSia?.describeSessionError(response.status, data);
+            setInventoryAdjustFeedback(sinCajaMessage || data.error || data.message || 'No se pudo aplicar el ajuste.', 'error');
             return;
         }
 
@@ -10326,6 +10379,7 @@ function prepareInventoryView() {
 }
 
 function showInventoryNuevo() {
+    if (!guardSinCajaSubsection('inventory', 'add')) return;
     document.getElementById('inventory-nuevo-content').classList.remove('hidden');
     document.getElementById('inventory-ajustar-content').classList.add('hidden');
     document.getElementById('inventory-movimientos-content')?.classList.add('hidden');
@@ -10339,6 +10393,13 @@ function showInventoryNuevo() {
 }
 
 function showInventoryAjustar() {
+    if (!guardSinCajaSubsection('inventory', 'adjust')) return;
+    // Al entrar sin caja el motivo del ajuste es obligatorio (el servidor responde MOTIVO_REQUERIDO sin él).
+    const sinCaja = isSinCajaRestrictedSession();
+    const noteLabel = document.getElementById('inventory-adjust-note-label');
+    if (noteLabel) noteLabel.textContent = sinCaja ? 'Motivo del ajuste (obligatorio)' : 'Especificación (opcional)';
+    const noteInput = document.getElementById('inventory-adjust-note');
+    if (noteInput) noteInput.required = sinCaja;
     document.getElementById('inventory-ajustar-content').classList.remove('hidden');
     document.getElementById('inventory-nuevo-content').classList.add('hidden');
     document.getElementById('inventory-movimientos-content')?.classList.add('hidden');
@@ -10352,6 +10413,8 @@ function showInventoryAjustar() {
 }
 
 async function showInventoryMovimientos() {
+    if (!guardSinCajaSubsection('inventory', 'movements')) return;
+    applySinCajaMovementTypeOptions();
     document.getElementById('inventory-movimientos-content')?.classList.remove('hidden');
     document.getElementById('inventory-nuevo-content').classList.add('hidden');
     document.getElementById('inventory-ajustar-content').classList.add('hidden');
@@ -13719,6 +13782,7 @@ function focusFirstInputInProductSection(sectionId) {
 function showSectioninventario(sectionId) {
     const root = document.getElementById('products-panel');
     if (!root) return;
+    if (!guardSinCajaSubsection('product', sectionId)) return;
     root.querySelectorAll('.product-section').forEach((section) => section.classList.add('hidden'));
     const target = document.getElementById(sectionId);
     if (target) target.classList.remove('hidden');
@@ -13778,6 +13842,7 @@ function hideAllSections() {
 }
 
 async function redirectToInventoryForExistingProduct(code) {
+    if (!guardSinCajaSubsection('inventory', 'add')) return;
     if (typeof showSection === 'function') {
         showSection('inventory');
     }
@@ -16145,7 +16210,21 @@ document.addEventListener('DOMContentLoaded', () => {
     applyAdminSiaOnlyProductsActionsVisibility();
     setSalesEnabledByShift(false);
     const accesoSia = isAccesoSiaSessionActive();
-    if (accesoSia) {
+    const sinCajaRestringido = isSinCajaRestrictedSession();
+    if (accesoSia && sinCajaRestringido) {
+        // Entrar sin caja (cajeros y administradores): solo Productos e Inventario según permisos.
+        const api = window.MinimarketAccesoSia;
+        api.applyHomeMode(document, true);
+        const view = api.readSinCajaView(localStorage);
+        api.applySinCajaView(document, view);
+        // Lo visible se puede usar sin autorización de administrador (no se muestra como bloqueado).
+        ['product', 'inventory'].forEach((id) => {
+            if (view.sections[id]) setSectionNavAccessState(document.getElementById(`nav-${id}-btn`), true);
+        });
+        const startSection = ['product', 'inventory'].find((id) => view.sections[id]);
+        if (startSection) showSection(startSection);
+        else api.showNotice(document, 'Tu usuario no tiene permisos de productos ni de inventario. Sal y pide a un administrador que te los asigne.');
+    } else if (accesoSia) {
         // Sin caja ni turno: se ocultan ventas y acciones de caja (css) y se parte en la primera
         // sección permitida (Reportes si tiene permiso).
         window.MinimarketAccesoSia.applyHomeMode(document);
@@ -16171,15 +16250,18 @@ document.addEventListener('DOMContentLoaded', () => {
     applyDefaultProfitToProductForms();
     restoreCartState();
     updateCartUI();
-    loadSalesPromotionRules()
-        .then(() => {
-            if (Array.isArray(cart) && cart.length > 0) {
-                updateCartUI();
-            }
-        })
-        .catch(() => {});
+    // Promociones de venta y último ticket son de Ventas: el acceso sin caja no los pide.
+    if (!sinCajaRestringido) {
+        loadSalesPromotionRules()
+            .then(() => {
+                if (Array.isArray(cart) && cart.length > 0) {
+                    updateCartUI();
+                }
+            })
+            .catch(() => {});
+    }
     updateSalesSessionStrip();
-    refreshLastSalesTicketInfoCard().catch(() => {});
+    if (!sinCajaRestringido) refreshLastSalesTicketInfoCard().catch(() => {});
     setupSalesMobileCameraPermissionHook();
     if (document.getElementById('inventory-code-input')) {
         clearInventoryView();

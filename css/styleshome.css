@@ -159,6 +159,16 @@ body.acceso-sia-mode #cut-print-session-btn {
     display: none !important;
 }
 
+/* Entrar sin caja (cajeros y administradores, M-058): solo Productos e Inventario según permisos.
+   Lo que depende del permiso lo marca acceso_sia.js con data-sin-caja-oculto. */
+body.sin-caja-restringido #nav-shopping-btn,
+body.sin-caja-restringido #nav-configuration-btn,
+body.sin-caja-restringido #nav-cut-btn,
+body.sin-caja-restringido #nav-reports-btn,
+body.sin-caja-restringido [data-sin-caja-oculto] {
+    display: none !important;
+}
+
 body.acceso-sia-mode .header-brand {
     flex-wrap: wrap;
     row-gap: 4px;

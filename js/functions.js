@@ -823,6 +823,8 @@ function resolveApiBaseForHeader() {
 async function syncHeaderLogoFromServer() {
   const authToken = sessionStorage.getItem('token') || localStorage.getItem('token') || '';
   if (!authToken) return false;
+  // El acceso sin caja no tiene permiso para la configuración del logo: se usa el guardado en el equipo.
+  if (window.MinimarketAccesoSia?.isSinCajaRestricted(localStorage)) return false;
   const apiBase = resolveApiBaseForHeader();
   try {
     const response = await fetch(apiBase + 'api/logo-settings', {
@@ -878,6 +880,14 @@ async function showSection(sectionId) {
     return;
   }
 
+  // Entrar sin caja (cajeros y administradores): solo Productos e Inventario según permisos y sin
+  // pedir autorización de administrador para otras secciones (Ventas incluida).
+  const sinCajaRestringido = Boolean(window.MinimarketAccesoSia?.isSinCajaRestricted(localStorage));
+  if (sinCajaRestringido && !window.MinimarketAccesoSia.isAllowedInSession(localStorage, 'section', nextSectionId)) {
+    window.MinimarketAccesoSia.showNotice(document, 'Esta sección no está disponible al entrar sin caja.');
+    return;
+  }
+
   // Acceso SIA no tiene caja: ventas no está disponible (F1 incluido).
   if (nextSectionId === 'sales' && window.MinimarketAccesoSia?.isAccesoSiaSession(localStorage)) {
     window.MinimarketAccesoSia.showSinCajaNotice(document, 'Ventas requiere una caja.');
@@ -888,7 +898,7 @@ async function showSection(sectionId) {
     clearTemporarySectionAccess();
   }
 
-  if (!canAccessSection(nextSectionId)) {
+  if (!sinCajaRestringido && !canAccessSection(nextSectionId)) {
     const granted = await promptForAdminSectionAccess(nextSectionId);
     if (!granted || !canAccessSection(nextSectionId)) {
       return;

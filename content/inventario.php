@@ -3,9 +3,9 @@
 
     <!-- Botones Agregar, Ajustar y Movimientos -->
     <div class="form-row form-actions" style="margin-bottom: 20px; display: flex; gap: 10px; flex-wrap: wrap;">
-        <button class="btn" type="button" id="inventory-nuevo-btn" onclick="showInventoryNuevo()" style="min-width: 110px; width: auto;">Agregar</button>
-        <button class="btn" type="button" id="inventory-ajustar-btn" onclick="showInventoryAjustar()" style="min-width: 110px; width: auto;">Ajustar</button>
-        <button class="btn" type="button" id="inventory-movimientos-btn" onclick="showInventoryMovimientos()" style="min-width: 160px; width: auto; white-space: nowrap;">Movimientos</button>
+        <button class="btn" type="button" id="inventory-nuevo-btn" data-sin-caja-area="inventory" data-sin-caja-key="add" onclick="showInventoryNuevo()" style="min-width: 110px; width: auto;">Agregar</button>
+        <button class="btn" type="button" id="inventory-ajustar-btn" data-sin-caja-area="inventory" data-sin-caja-key="adjust" onclick="showInventoryAjustar()" style="min-width: 110px; width: auto;">Ajustar</button>
+        <button class="btn" type="button" id="inventory-movimientos-btn" data-sin-caja-area="inventory" data-sin-caja-key="movements" onclick="showInventoryMovimientos()" style="min-width: 160px; width: auto; white-space: nowrap;">Movimientos</button>
     </div>
 
     <!-- Contenido para Nuevo -->
@@ -58,16 +58,19 @@
     <div id="inventory-ajustar-content" class="hidden">
         <section class="inventory-section">
             <h3>Consulta por c&oacute;digo</h3>
-            <div class="form-row">
-                <label>Escanear o ingresar c&oacute;digo</label>
-                <input
-                    type="text"
-                    id="inventory-adjust-code-input"
-                    list="inventory-adjust-search-options"
-                    placeholder="Escanea c&oacute;digo o escribe nombre del producto"
-                    oninput="inventoryAdjustSearchSuggest(this.value)"
-                    onkeydown="if(event.key==='Enter'){event.preventDefault();loadInventoryAdjustProductByCode();}"
-                >
+            <div class="form-row camera-scan-row">
+                <label for="inventory-adjust-code-input">Escanear o ingresar c&oacute;digo</label>
+                <div class="camera-scan-field">
+                    <input
+                        type="text"
+                        id="inventory-adjust-code-input"
+                        list="inventory-adjust-search-options"
+                        placeholder="Escanea c&oacute;digo o escribe nombre del producto"
+                        oninput="inventoryAdjustSearchSuggest(this.value)"
+                        onkeydown="if(event.key==='Enter'){event.preventDefault();loadInventoryAdjustProductByCode();}"
+                    >
+                    <button class="btn camera-scan-btn" type="button" data-camera-scan-target="inventory-adjust-code-input" style="display:none;">Escanear c&aacute;mara</button>
+                </div>
             </div>
             <div class="form-row form-actions">
                 <button class="btn inv-btn-search" type="button" onclick="loadInventoryAdjustProductByCode()">Buscar</button>
@@ -82,7 +85,7 @@
                 <div class="form-row"><label>Existencia actual</label><input type="text" id="inventory-adjust-stock-current" readonly></div>
                 <div class="form-row"><label>Ajuste (positivo o negativo)</label><input type="number" id="inventory-adjust-qty" step="1" placeholder="Ej: 10 o -5"></div>
                 <div class="form-row"><label>Nueva existencia</label><input type="number" id="inventory-adjust-new-stock" step="1" placeholder="Existencia final"></div>
-                <div class="form-row"><label>Especificaci&oacute;n (opcional)</label><input type="text" id="inventory-adjust-note" maxlength="255" placeholder="Motivo o detalle del ajuste"></div>
+                <div class="form-row"><label for="inventory-adjust-note" id="inventory-adjust-note-label">Especificaci&oacute;n (opcional)</label><input type="text" id="inventory-adjust-note" maxlength="255" placeholder="Motivo o detalle del ajuste"></div>
                 <div class="form-row"><label>Costo</label><input type="number" id="inventory-adjust-cost" step="1"></div>
                 <div class="form-row"><label>Ganancia (%)</label><input type="number" id="inventory-adjust-profit" step="0.01"></div>
                 <div class="form-row"><label>Precio venta</label><input type="number" id="inventory-adjust-sale" step="1"></div>

@@ -33,13 +33,30 @@ const {
   accesoSiaRemainingSeconds,
   accesoSiaAccessTokenSeconds,
 } = require('./acceso_sia');
+// Acceso sin caja de cajeros y administradores: solo productos e inventario (M-058).
+const {
+  SIN_CAJA_SCOPE,
+  SIN_CAJA_SESSION_MODE,
+  SIN_CAJA_SIN_PERMISOS,
+  SIN_CAJA_SIN_PERMISO,
+  USER_DISABLED,
+  MOTIVO_REQUERIDO,
+  SIN_CAJA_PERMISSION_FIELDS,
+  hasSinCajaAccess,
+  isSinCajaToken,
+  enforceSinCaja,
+  isSessionWithoutCaja,
+  isMissingAdjustmentReason,
+  productFieldChanges,
+  recordProductChange,
+} = require('./acceso_sin_caja');
 const { closeShiftCore } = require('./shift_close_core');
 const { decideShiftOperation, buildReviewModeMessage } = require('./shift_operation_guard');
 const { isUserActive } = require('./user_status');
 const { openShiftWindowSql } = require('./shift_window');
 const {
   applyInventoryDelta, computeCancellationRestock, recordInventoryMovement, parseStrictQuantity, roundQty,
-  createIdempotencyCache, normalizeRequestId,
+  createIdempotencyCache, normalizeRequestId, normalizeInventoryMovementType,
 } = require('./inventory_core');
 // Consulta de precios por QR y carrito del cliente (M-037): reglas, base y rutas en tienda_*.js.
 const { createTiendaRepo } = require('./tienda_repo');
@@ -174,16 +191,59 @@ function issueAccesoSiaAccessToken(userId, name, expiresInSeconds) {
   );
 }
 
+// Token del acceso sin caja (M-058): scope 'sin_caja', misma duracion que el de Acceso SIA.
+// Nunca se emite un token normal para una sesion sin caja.
+function issueSinCajaAccessToken(userId, name, expiresInSeconds) {
+  return jwt.sign(
+    { sub: userId, name: String(name || '').trim(), scope: SIN_CAJA_SCOPE },
+    config.jwtSecret,
+    { expiresIn: expiresInSeconds }
+  );
+}
+
 // Sesion de refresco del Acceso SIA: sin caja, turno ni equipo, marcada con modo 'acceso_sia' y
 // vencida a las 8 h del login (created_at); /api/auth/refresh no la alarga.
-async function createAccesoSiaRefreshSession(userId) {
+// El acceso sin caja (M-058) usa la misma sesion con modo 'sin_caja'.
+async function createAccesoSiaRefreshSession(userId, modo = ACCESO_SIA_SESSION_MODE) {
   const rawToken = crypto.randomBytes(48).toString('hex');
   await db.query(
     `INSERT INTO user_auth_sessions (user_id, token_hash, caja_id, sucursal_id, turno_id, device_hash, modo, expires_at, last_used_at)
      VALUES (?, ?, NULL, 1, NULL, NULL, ?, NOW() + INTERVAL ? SECOND, NOW())`,
-    [userId, hashRefreshToken(rawToken), ACCESO_SIA_SESSION_MODE, ACCESO_SIA_MAX_SESSION_SECONDS]
+    [userId, hashRefreshToken(rawToken), modo, ACCESO_SIA_MAX_SESSION_SECONDS]
   );
   return { refreshToken: rawToken };
+}
+
+// Usuario y permisos de productos e inventario, leidos en cada pedido del acceso sin caja.
+async function loadSinCajaUser(userId, executor = db) {
+  const safeUserId = toInt(userId);
+  if (!safeUserId) return null;
+  const permissionSelect = SIN_CAJA_PERMISSION_FIELDS.map((field) => `p.\`${field}\``).join(', ');
+  const [rows] = await executor.query(
+    `SELECT u.id, u.user, u.nombre, u.es_administrador, u.activo, ${permissionSelect}
+     FROM usuarios u
+     LEFT JOIN cajero_permisos p ON p.usuario_id = u.id
+     WHERE u.id = ?
+     LIMIT 1`,
+    [safeUserId]
+  );
+  return rows[0] || null;
+}
+
+// Ejecuta `work(connection)` en una transaccion: commit si termina, rollback si falla.
+async function runInTransaction(work) {
+  const connection = await db.getConnection();
+  try {
+    await connection.beginTransaction();
+    const value = await work(connection);
+    await connection.commit();
+    return value;
+  } catch (err) {
+    try { await connection.rollback(); } catch (_) {}
+    throw err;
+  } finally {
+    connection.release();
+  }
 }
 
 async function createRefreshSession({
@@ -566,13 +626,6 @@ function buildFormattedTicketNumber(ticketNumber, folioSettings = {}) {
 
 function isIsoDate(value) {
   return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
-}
-
-function normalizeInventoryMovementType(value) {
-  const raw = String(value || '').trim().toLowerCase();
-  if (raw === 'ajuste') return 'ajuste';
-  if (raw === 'modificacion' || raw === 'modificación') return 'modificacion';
-  return null;
 }
 
 async function resolveCurrentCajaIdForUser(userId, executor = db) {
@@ -4033,11 +4086,40 @@ async function ensureOperationalTables() {
       especificacion VARCHAR(255) NULL,
       caja_id INT NULL,
       usuario_id INT NULL,
+      sin_caja TINYINT(1) NULL,
       created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
       INDEX idx_inventory_movements_fecha (fecha),
       INDEX idx_inventory_movements_producto (producto_id),
       INDEX idx_inventory_movements_caja_fecha (caja_id, fecha),
       INDEX idx_inventory_movements_usuario_fecha (usuario_id, fecha)
+    )
+  `);
+  // Movimiento hecho desde el acceso sin caja o el Acceso SIA (M-058): 1; NULL en los antiguos.
+  const [inventoryMovementColumnsRows] = await db.query(
+    `SELECT COLUMN_NAME
+     FROM information_schema.COLUMNS
+     WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'inventory_movements'`,
+    [config.db.database]
+  );
+  const inventoryMovementColumns = new Set(inventoryMovementColumnsRows.map((row) => row.COLUMN_NAME));
+  if (!inventoryMovementColumns.has('sin_caja')) {
+    await db.query('ALTER TABLE inventory_movements ADD COLUMN sin_caja TINYINT(1) NULL AFTER usuario_id');
+  }
+
+  // Historial de productos creados o modificados desde una sesion sin caja (M-058).
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS product_change_log (
+      id BIGINT AUTO_INCREMENT PRIMARY KEY,
+      fecha DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      accion VARCHAR(20) NOT NULL,
+      producto_id INT NULL,
+      codigo_barras VARCHAR(80) NOT NULL,
+      descripcion VARCHAR(255) NOT NULL,
+      detalle TEXT NULL,
+      usuario_id INT NULL,
+      sin_caja TINYINT(1) NULL,
+      INDEX idx_product_change_log_fecha (fecha),
+      INDEX idx_product_change_log_usuario_fecha (usuario_id, fecha)
     )
   `);
 
@@ -4700,6 +4782,21 @@ app.use(async (req, res, next) => {
   // Consulta de precios y carrito del cliente: publicas o con sesion de cliente (token propio,
   // revisado en tienda_routes.js). No usan el JWT del personal ni leen req.user.
   if (isTiendaPath(req.path)) {
+    // Acceso sin caja (M-058), deny by default: un token 'sin_caja' del personal tampoco pasa aqui.
+    // El token de cliente no es un JWT, asi que nunca se confunde con uno del personal.
+    const staffToken = getBearerToken(req);
+    if (staffToken) {
+      let staffPayload = null;
+      try {
+        staffPayload = jwt.verify(staffToken, config.jwtSecret);
+      } catch (_) {
+        staffPayload = null;
+      }
+      if (staffPayload && staffPayload.scope === SIN_CAJA_SCOPE) {
+        const tiendaReq = { method: req.method, path: req.path, body: req.body, user: staffPayload };
+        if (await enforceSinCaja(tiendaReq, res, { loadUser: loadSinCajaUser })) return undefined;
+      }
+    }
     return next();
   }
   if (isPublicRoute(req)) {
@@ -4712,6 +4809,8 @@ app.use(async (req, res, next) => {
         req.user = undefined;
       }
     }
+    // Acceso sin caja: solo las rutas de su lista (acceso_sin_caja.js); el resto, 403.
+    if (await enforceSinCaja(req, res, { loadUser: loadSinCajaUser })) return undefined;
     if (rejectAccesoSiaWithoutCaja(req, res)) return undefined;
     return next();
   }
@@ -4729,6 +4828,9 @@ app.use(async (req, res, next) => {
     }
     return res.status(401).json({ message: 'Token invalido', code: 'TOKEN_INVALID' });
   }
+  // Acceso sin caja (M-058), deny by default: fuera de su lista 403; en la lista, usuario activo
+  // y permiso de la ruta leidos de la base en cada pedido.
+  if (await enforceSinCaja(req, res, { loadUser: loadSinCajaUser })) return undefined;
   // Acceso SIA (sin caja): las rutas que exigen caja o turno responden 403 (lista en acceso_sia.js).
   if (rejectAccesoSiaWithoutCaja(req, res)) return undefined;
   return next();
@@ -4881,10 +4983,28 @@ app.post('/api/departamentos', async (req, res) => {
     if (exists.length) {
       return res.status(200).json({ message: 'Departamento existente', id_departamento: exists[0].id_departamento });
     }
-    const [result] = await db.query(
+    const insertDepartment = (executor) => executor.query(
       'INSERT INTO departamento (nombre) VALUES (?)',
       [name]
     );
+    let result;
+    if (isSessionWithoutCaja(req.user)) {
+      // Sin caja (M-058): el departamento nuevo y su registro en product_change_log van juntos.
+      result = await runInTransaction(async (connection) => {
+        const [insertResult] = await insertDepartment(connection);
+        await recordProductChange(connection, {
+          action: 'crear_departamento',
+          productId: null,
+          code: '',
+          description: name,
+          detail: { antes: null, despues: { id_departamento: insertResult.insertId, nombre: name } },
+          userId: toInt(req.user?.sub),
+        });
+        return insertResult;
+      });
+    } else {
+      [result] = await insertDepartment(db);
+    }
     return res.status(201).json({ message: 'Departamento creado', id_departamento: result.insertId });
   } catch (err) {
     return res.status(500).json({ message: 'No se pudo crear departamento' });
@@ -7848,6 +7968,12 @@ app.get('/api/inventory/movements', async (req, res) => {
     return res.status(400).json({ message: 'Tipo de movimiento invalido' });
   }
   const movementType = allowedMovementTypes.has(movementTypeRaw) ? movementTypeRaw : 'all';
+  // Acceso sin caja (M-058): sin ventas. 'venta' y 'top_sold' responden 403 y 'all' muestra solo
+  // los movimientos de inventario. El Acceso SIA (scope 'sia') y el login con caja no cambian.
+  const hideSales = isSinCajaToken(req.user);
+  if (hideSales && (movementType === 'venta' || movementType === 'top_sold')) {
+    return res.status(403).json({ ...SIN_CAJA_SIN_PERMISO, message: 'Las ventas no están disponibles en el acceso sin caja.' });
+  }
 
   if (!isIsoDate(fromDate) || !isIsoDate(toDate)) {
     return res.status(400).json({ message: 'Parametros from y to deben tener formato YYYY-MM-DD' });
@@ -7895,6 +8021,7 @@ app.get('/api/inventory/movements', async (req, res) => {
            m.especificacion,
            m.caja_id,
            m.usuario_id,
+           COALESCE(m.sin_caja, 0) AS sin_caja,
            COALESCE(u.nombre, CONCAT('Usuario ', m.usuario_id)) AS usuario_nombre,
            NULL AS cantidad_vendida,
            NULL AS total_vendido
@@ -7961,6 +8088,7 @@ app.get('/api/inventory/movements', async (req, res) => {
         caja_id: cajaId || null,
         usuario_id: null,
         usuario_nombre: '',
+        sin_caja: 0,
         cantidad_vendida: Number(row.cantidad_vendida || 0),
         total_vendido: Number(row.total_vendido || 0),
       })));
@@ -7975,7 +8103,7 @@ app.get('/api/inventory/movements', async (req, res) => {
         salesParams
       );
       rows = salesRows;
-    } else if (movementType === 'all') {
+    } else if (movementType === 'all' && !hideSales) {
       // Evita choques de collation en UNION entre tablas con cotejamientos distintos.
       const [inventoryRows, salesRows] = await Promise.all([
         db.query(
@@ -8025,6 +8153,8 @@ app.get('/api/inventory/movements', async (req, res) => {
       caja_id: toInt(row.caja_id),
       usuario_id: row.usuario_id === null ? null : Number(row.usuario_id || 0),
       usuario_nombre: row.usuario_nombre || '',
+      // Movimiento hecho sin caja (M-058): 1; ventas y movimientos con caja: 0.
+      sin_caja: Number(row.sin_caja || 0) === 1 ? 1 : 0,
       cantidad_vendida: row.cantidad_vendida === null ? null : Number(row.cantidad_vendida || 0),
       total_vendido: row.total_vendido === null ? null : Number(row.total_vendido || 0),
     })));
@@ -14073,6 +14203,49 @@ app.post('/api/auth/refresh', async (req, res) => {
       return res.status(401).json({ message: 'El Acceso SIA termino. Vuelve a iniciar sesion.', code: 'ACCESO_SIA_VENCIDO' });
     }
 
+    // Acceso sin caja (M-058): mismas 8 h que el Acceso SIA, sin alargar expires_at. Solo renueva con
+    // el usuario activo y con permisos de productos o inventario, y SIEMPRE con un token 'sin_caja':
+    // este bloque responde en todos los casos, nunca sigue al refresco normal.
+    if (authSession.modo === SIN_CAJA_SESSION_MODE) {
+      const sinCajaRemaining = accesoSiaRemainingSeconds(authSession.segundos_desde_login);
+      if (sinCajaRemaining <= 0) {
+        await db.query('UPDATE user_auth_sessions SET revoked_at = NOW() WHERE id = ?', [authSession.id]);
+        return res.status(401).json({ message: 'El acceso sin caja termino. Vuelve a iniciar sesion.', code: 'ACCESO_SIA_VENCIDO' });
+      }
+      const sinCajaUser = await loadSinCajaUser(userId);
+      if (!isUserActive(sinCajaUser)) {
+        await db.query('UPDATE user_auth_sessions SET revoked_at = NOW() WHERE id = ?', [authSession.id]);
+        return res.status(401).json({ ...USER_DISABLED });
+      }
+      if (!hasSinCajaAccess(sinCajaUser)) {
+        await db.query('UPDATE user_auth_sessions SET revoked_at = NOW() WHERE id = ?', [authSession.id]);
+        return res.status(403).json({ ...SIN_CAJA_SIN_PERMISOS });
+      }
+      const sinCajaRefreshToken = crypto.randomBytes(48).toString('hex');
+      await db.query(
+        `UPDATE user_auth_sessions
+         SET token_hash = ?, last_used_at = NOW()
+         WHERE id = ?`,
+        [hashRefreshToken(sinCajaRefreshToken), authSession.id]
+      );
+      const sinCajaSeconds = accesoSiaAccessTokenSeconds(ACCESS_TOKEN_TTL_SECONDS, sinCajaRemaining);
+      return res.json({
+        token: issueSinCajaAccessToken(sinCajaUser.id, sinCajaUser.nombre, sinCajaSeconds),
+        refresh_token: sinCajaRefreshToken,
+        token_expires_in: sinCajaSeconds,
+        refresh_expires_in: sinCajaRemaining,
+        sucursal_id: toInt(authSession.sucursal_id) || 1,
+        acceso_sia: true,
+        numero_caja: null,
+        modo_acceso: 'sin_caja',
+      });
+    }
+    // Un modo de sesion desconocido nunca se renueva como sesion normal.
+    if (authSession.modo && !accesoSia) {
+      await db.query('UPDATE user_auth_sessions SET revoked_at = NOW() WHERE id = ?', [authSession.id]);
+      return res.status(401).json({ message: 'Sesion invalida', code: 'REFRESH_INVALID' });
+    }
+
     if (authSession.turno_id) {
       const [openShiftRows] = await db.query(
         // Turno exacto de esta sesion: sin ventana, para no expulsar a quien tiene un turno largo.
@@ -14119,6 +14292,7 @@ app.post('/api/auth/refresh', async (req, res) => {
         sucursal_id: toInt(authSession.sucursal_id) || 1,
         acceso_sia: true,
         numero_caja: null,
+        modo_acceso: 'sia',
       });
     }
 
@@ -14443,6 +14617,38 @@ app.post('/api/login', async (req, res) => {
     // Acceso SIA: solo admin_sia administrador. Sin caja, reserva, vinculo de equipo, turno ni
     // "conectados": solo la sesion de refresco marcada y un token con scope 'sia'.
     if (loginMode === 'acceso_sia') {
+      // Acceso sin caja (M-058): cualquier otro usuario activo, administrador o con algun permiso de
+      // productos o inventario. Misma sesion de 8 h, pero con modo y scope 'sin_caja' (solo productos
+      // e inventario, revisado en cada pedido por el control de token).
+      if (!isAdminSiaUsername(user.user)) {
+        if (!hasSinCajaAccess(user)) {
+          return res.status(403).json({ ...SIN_CAJA_SIN_PERMISOS });
+        }
+        if (upgradeHash) {
+          const hashed = await bcrypt.hash(passwordInput, 12);
+          await db.query('UPDATE usuarios SET contrasena = ? WHERE id = ?', [hashed, user.id]);
+        }
+        const sinCajaSeconds = accesoSiaAccessTokenSeconds(ACCESS_TOKEN_TTL_SECONDS, ACCESO_SIA_MAX_SESSION_SECONDS);
+        const sinCajaSession = await createAccesoSiaRefreshSession(Number(user.id), SIN_CAJA_SESSION_MODE);
+        return res.json({
+          message: 'Login exitoso',
+          token: issueSinCajaAccessToken(user.id, user.nombre, sinCajaSeconds),
+          refresh_token: sinCajaSession.refreshToken,
+          token_expires_in: sinCajaSeconds,
+          refresh_expires_in: ACCESO_SIA_MAX_SESSION_SECONDS,
+          id: user.id,
+          username: user.nombre,
+          user_login: String(user.user || '').trim(),
+          es_administrador: Number(user.es_administrador || 0),
+          sucursal_id: 1,
+          permisos: buildLoginPermissions(user),
+          reservation_token: null,
+          review_mode: null,
+          acceso_sia: true,
+          numero_caja: null,
+          modo_acceso: 'sin_caja',
+        });
+      }
       if (!isVerifiedAdminSia(user)) {
         return res.status(403).json({ ...ACCESO_SIA_NO_AUTORIZADO });
       }
@@ -14468,6 +14674,7 @@ app.post('/api/login', async (req, res) => {
         review_mode: null,
         acceso_sia: true,
         numero_caja: null,
+        modo_acceso: 'sia',
       });
     }
 
@@ -14737,7 +14944,22 @@ app.post('/api/productos', async (req, res) => {
       }
     }
 
-    await db.query(
+    const productValues = {
+      codigo_barras: barcode,
+      descripcion: description,
+      id_formato,
+      costo: costoNum,
+      ganancia: gananciaNum,
+      precio_venta: priceNum,
+      utiliza_inventario: invFlag ? 1 : 0,
+      cantidad_actual: actualQty,
+      cantidad_minima: minQty,
+      cantidad_maxima: maxQty,
+      id_departamento,
+      supplier_id: supplierId,
+      exento_iva: taxExempt ? 1 : 0,
+    };
+    const insertProduct = (executor) => executor.query(
       `INSERT INTO productos (
               codigo_barras, descripcion, id_formato, costo, ganancia, precio_venta,
               utiliza_inventario, cantidad_actual, cantidad_minima,
@@ -14759,6 +14981,24 @@ app.post('/api/productos', async (req, res) => {
         taxExempt ? 1 : 0,
       ]
     );
+
+    if (isSessionWithoutCaja(req.user)) {
+      // Sin caja (M-058): el producto nuevo y su registro en product_change_log van juntos.
+      await runInTransaction(async (connection) => {
+        const [insertResult] = await insertProduct(connection);
+        await recordProductChange(connection, {
+          action: 'crear',
+          productId: insertResult.insertId,
+          code: barcode,
+          description,
+          before: null,
+          after: productValues,
+          userId: toInt(req.user?.sub),
+        });
+      });
+    } else {
+      await insertProduct(db);
+    }
 
     res.status(201).json({ message: 'Producto anadido exitosamente' });
   } catch (error) {
@@ -15684,6 +15924,9 @@ app.put('/api/productos/:code/inventory', async (req, res) => {
   const movementNote = movementNoteRaw || null;
   const requestedCajaId = toInt(body.caja_id);
   const authUserId = toInt(req.user?.sub) || null;
+  // Sesion sin caja (acceso sin caja o Acceso SIA, M-058): el movimiento queda sin caja_id y
+  // marcado sin_caja = 1, aunque el cuerpo traiga una caja.
+  const withoutCaja = isSessionWithoutCaja(req.user);
 
   if (!hasDelta) {
     return res.status(409).json({
@@ -15703,20 +15946,43 @@ app.put('/api/productos/:code/inventory', async (req, res) => {
   if (minQty !== null && maxQty !== null && maxQty > 0 && minQty > maxQty) {
     return res.status(400).json({ error: 'Stock minimo no puede ser mayor al maximo' });
   }
+  // Inventario > Ajustar en el acceso sin caja: el motivo es obligatorio (Agregar mercaderia sigue
+  // opcional). El Acceso SIA de admin_sia no cambia.
+  if (isMissingAdjustmentReason({ sinCaja: isSinCajaToken(req.user), movementType: movementTypeInput, delta, note: movementNote })) {
+    return res.status(400).json({ ...MOTIVO_REQUERIDO, error: MOTIVO_REQUERIDO.message });
+  }
 
   const performAdjustment = async () => {
     let connection;
     try {
       connection = await db.getConnection();
       await connection.beginTransaction();
-      const resolvedCajaId = requestedCajaId && requestedCajaId > 0
-        ? requestedCajaId
-        : await resolveCurrentCajaIdForUser(authUserId, connection);
+      let resolvedCajaId = null;
+      if (!withoutCaja) {
+        resolvedCajaId = requestedCajaId && requestedCajaId > 0
+          ? requestedCajaId
+          : await resolveCurrentCajaIdForUser(authUserId, connection);
+      }
       const applied = await applyInventoryDelta({
         connection, code, delta,
         fields: { minQty, maxQty, useInventory, cost, salePrice, profit },
         movementType: movementTypeInput, movementNote, cajaId: resolvedCajaId, userId: authUserId,
+        sinCaja: withoutCaja,
       });
+      // Sin caja (M-058): precio, costo, minimos, etc. cambiados aqui quedan en product_change_log,
+      // en la misma transaccion (el stock ya queda en inventory_movements).
+      const fieldChanges = withoutCaja ? productFieldChanges(applied.product, applied.appliedFields) : null;
+      if (fieldChanges) {
+        await recordProductChange(connection, {
+          action: 'modificar',
+          productId: applied.product.id_producto,
+          code: applied.product.codigo_barras || code,
+          description: applied.product.descripcion,
+          before: fieldChanges.antes,
+          after: fieldChanges.despues,
+          userId: authUserId,
+        });
+      }
       await connection.commit();
       return applied;
     } catch (err) {
@@ -15835,7 +16101,7 @@ app.put('/api/productos/:code', async (req, res) => {
     if (duplicateRows.length) {
       return res.status(409).json({ error: 'El codigo de barras ya esta en uso', code: 'PRODUCT_CODE_EXISTS' });
     }
-    const [result] = await db.query(
+    const updateProduct = (executor) => executor.query(
       `UPDATE productos
            SET codigo_barras = ?, descripcion = ?, id_formato = ?, precio_venta = ?, costo = ?, ganancia = ?,
            utiliza_inventario = ?,
@@ -15855,6 +16121,48 @@ app.put('/api/productos/:code', async (req, res) => {
         code,
       ]
     );
+
+    let result;
+    if (isSessionWithoutCaja(req.user)) {
+      // Sin caja (M-058): el cambio y su registro en product_change_log van en la misma transaccion.
+      result = await runInTransaction(async (connection) => {
+        const [beforeRows] = await connection.query(
+          `SELECT id_producto, codigo_barras, descripcion, id_formato, precio_venta, costo, ganancia,
+                  utiliza_inventario, id_departamento, supplier_id, exento_iva
+           FROM productos
+           WHERE codigo_barras = ?
+           LIMIT 1
+           FOR UPDATE`,
+          [code]
+        );
+        const [updateResult] = await updateProduct(connection);
+        if (beforeRows.length && updateResult.affectedRows) {
+          await recordProductChange(connection, {
+            action: 'modificar',
+            productId: beforeRows[0].id_producto,
+            code: newBarcode,
+            description,
+            before: beforeRows[0],
+            after: {
+              codigo_barras: newBarcode,
+              descripcion: description,
+              id_formato: resolvedFormatId,
+              precio_venta: salePrice,
+              costo: cost,
+              ganancia: profit,
+              utiliza_inventario: useInventory ? 1 : 0,
+              id_departamento: departmentRows[0].id_departamento,
+              supplier_id: supplierId,
+              exento_iva: taxExempt ? 1 : 0,
+            },
+            userId: toInt(req.user?.sub),
+          });
+        }
+        return updateResult;
+      });
+    } else {
+      [result] = await updateProduct(db);
+    }
 
     if (!result.affectedRows) {
       return res.status(404).json({ error: 'Producto no encontrado' });

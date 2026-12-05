@@ -1,4 +1,6 @@
 document.addEventListener("DOMContentLoaded", () => {
+    // Entrar sin caja (solo productos e inventario): no hay cobro de Ventas ni permiso para la configuración de pagos.
+    if (window.MinimarketAccesoSia?.isSinCajaRestricted?.(localStorage)) return;
     // ================== CONTROL DE TABS ==================
     const tabs = Array.from(document.querySelectorAll(".tabss .tab"));
     const contents = document.querySelectorAll(".tab-metodo-pago-content");

@@ -25,19 +25,41 @@ function inventoryError(message, status, code, extra = {}) {
   return error;
 }
 
+// Tipo de movimiento que pide la pantalla: 'ajuste', 'modificacion' o null (lo decide el delta).
+function normalizeInventoryMovementType(value) {
+  const raw = String(value || '').trim().toLowerCase();
+  if (raw === 'ajuste') return 'ajuste';
+  if (raw === 'modificacion' || raw === 'modificación') return 'modificacion';
+  return null;
+}
+
+// Tipo que queda registrado: el pedido o, si no viene, 'ajuste' cuando el delta resta.
+function resolveInventoryMovementType(movementType, delta) {
+  return movementType || (roundQty(delta) < 0 ? 'ajuste' : 'modificacion');
+}
+
+// true si el cambio es un ajuste (tipo 'ajuste' o cantidad que resta): pide el permiso
+// inventario_ajustar y, en el acceso sin caja (M-058), un motivo. Lo demas es agregar mercaderia.
+function isInventoryAdjustment(movementType, delta) {
+  const qty = Number(delta);
+  return resolveInventoryMovementType(movementType, delta) === 'ajuste' || (Number.isFinite(qty) && qty < 0);
+}
+
 // Unico lugar que escribe en inventory_movements (ajustes, ingresos y anulaciones).
+// sinCaja = true marca el movimiento hecho desde el acceso sin caja (M-058).
 async function recordInventoryMovement(connection, {
   productId, code, description, type, previousQty, delta, newQty, note = null, cajaId = null, userId = null,
+  sinCaja = false,
 }) {
   await connection.query(
     `INSERT INTO inventory_movements (
       fecha, producto_id, codigo_barras, producto_descripcion, tipo_movimiento,
-      cantidad_anterior, cambio_cantidad, cantidad_nueva, especificacion, caja_id, usuario_id
-    ) VALUES (NOW(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      cantidad_anterior, cambio_cantidad, cantidad_nueva, especificacion, caja_id, usuario_id, sin_caja
+    ) VALUES (NOW(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       Number(productId || 0), String(code || ''), String(description || ''), type,
       roundQty(previousQty), roundQty(delta), roundQty(newQty),
-      note ? String(note).slice(0, 255) : null, cajaId || null, userId || null,
+      note ? String(note).slice(0, 255) : null, cajaId || null, userId || null, sinCaja ? 1 : 0,
     ]
   );
 }
@@ -46,9 +68,11 @@ async function recordInventoryMovement(connection, {
 // movimiento en la misma transaccion. Nunca escribe un total calculado por la pantalla.
 async function applyInventoryDelta({
   connection, code, delta, fields = {}, movementType, movementNote = null, cajaId = null, userId = null,
+  sinCaja = false,
 }) {
   const [rows] = await connection.query(
-    `SELECT id_producto, codigo_barras, descripcion, cantidad_actual
+    `SELECT id_producto, codigo_barras, descripcion, cantidad_actual,
+            cantidad_minima, cantidad_maxima, utiliza_inventario, costo, precio_venta, ganancia
      FROM productos
      WHERE codigo_barras = ?
      LIMIT 1
@@ -79,25 +103,28 @@ async function applyInventoryDelta({
     ['precio_venta', fields.salePrice],
     ['ganancia', fields.profit],
   ];
+  // Campos de producto que este ajuste escribe (para el historial de cambios sin caja, M-058).
+  const appliedFields = {};
   for (const [column, value] of optional) {
     if (value !== null && value !== undefined) {
       updates.push(`${column} = ?`);
       params.push(value);
+      appliedFields[column] = value;
     }
   }
   params.push(Number(product.id_producto));
   await connection.query(`UPDATE productos SET ${updates.join(', ')} WHERE id_producto = ?`, params);
 
-  const type = movementType || (qtyDelta < 0 ? 'ajuste' : 'modificacion');
+  const type = resolveInventoryMovementType(movementType, qtyDelta);
   let movementLogged = false;
   if (qtyDelta !== 0) {
     await recordInventoryMovement(connection, {
       productId: product.id_producto, code: product.codigo_barras || code, description: product.descripcion,
-      type, previousQty, delta: qtyDelta, newQty, note: movementNote, cajaId, userId,
+      type, previousQty, delta: qtyDelta, newQty, note: movementNote, cajaId, userId, sinCaja,
     });
     movementLogged = true;
   }
-  return { product, previousQty, qtyDelta, newQty, movementType: type, movementLogged };
+  return { product, previousQty, qtyDelta, newQty, movementType: type, movementLogged, appliedFields };
 }
 
 // Cuanto stock devolver por producto al anular una venta. Las lineas nuevas guardan
@@ -166,6 +193,9 @@ module.exports = {
   applyInventoryDelta,
   computeCancellationRestock,
   recordInventoryMovement,
+  normalizeInventoryMovementType,
+  resolveInventoryMovementType,
+  isInventoryAdjustment,
   parseStrictQuantity,
   roundQty,
   createIdempotencyCache,

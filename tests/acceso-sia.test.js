@@ -33,6 +33,7 @@ const validLogin = {
   permisos: {},
   acceso_sia: true,
   numero_caja: null,
+  modo_acceso: 'sia',
 };
 
 test('el cuerpo del login SIA lleva acceso_sia y no lleva caja, reserva ni equipo', async () => {
@@ -68,7 +69,7 @@ test('mensajes claros para 401 y 403 del contrato', async () => {
   const denied = await run(403, { code: 'ACCESO_SIA_NO_AUTORIZADO', message: 'Acceso no autorizado.' });
   assert.equal(denied.ok, false);
   assert.match(denied.message, /^Acceso no autorizado\./);
-  assert.match(denied.message, /soporte SIA/);
+  assert.match(denied.message, /sin caja/);
 });
 
 test('sin usuario o clave no se llama al servidor', async () => {
@@ -123,7 +124,7 @@ test('marcar la sesión quita n_caja y la devuelve al cerrar', () => {
 test('en un equipo sin caja la marca no inventa caja', () => {
   const local = memoryStorage();
   accesoSia.markSession(local);
-  assert.deepEqual(local.snapshot(), { acceso_sia: '1' });
+  assert.deepEqual(local.snapshot(), { acceso_sia: '1', acceso_sia_modo: 'sin_caja' });
   accesoSia.clearSession(local);
   assert.deepEqual(local.snapshot(), {});
 });
@@ -189,7 +190,7 @@ test('el aviso de acción sin caja usa textContent', () => {
   assert.equal(notice.attrs.role, 'status');
 });
 
-test('el login muestra el enlace Acceso SIA en el formulario y en Agregar Caja Nueva', () => {
+test('el login muestra el enlace Entrar sin caja en el formulario y en Agregar Caja Nueva', () => {
   const html = fs.readFileSync(path.join(__dirname, '..', 'index.php'), 'utf8');
   const section = (id) => {
     const start = html.indexOf(`<div id="${id}"`);
@@ -197,8 +198,8 @@ test('el login muestra el enlace Acceso SIA en el formulario y en Agregar Caja N
     const end = html.indexOf('<!--fin', start);
     return html.slice(start, end);
   };
-  assert.match(section('login'), /data-acceso-sia-open[^>]*>Acceso SIA</);
-  assert.match(section('add-caja'), /data-acceso-sia-open[^>]*>Acceso SIA</);
+  assert.match(section('login'), /data-acceso-sia-open[^>]*>Entrar sin caja</);
+  assert.match(section('add-caja'), /data-acceso-sia-open[^>]*>Entrar sin caja</);
   assert.match(html, /<label for="acceso-sia-username"/);
   assert.match(html, /<label for="acceso-sia-password"/);
 });
