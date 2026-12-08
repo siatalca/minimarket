@@ -5,6 +5,8 @@
   "scripts": {
     "start": "node server.js",
     "dev": "nodemon server.js",
+    "start:boveda": "node C:\\SIA\\htdocs\\sia-boveda\\bin\\boveda.js run --llaves DTE_CERT_SECRET -- node server.js",
+    "dev:boveda": "node C:\\SIA\\htdocs\\sia-boveda\\bin\\boveda.js run --llaves DTE_CERT_SECRET --shell -- nodemon server.js",
     "print-bridge": "node local_print_bridge.js",
     "db:update": "node update_db_schema.js"
   },

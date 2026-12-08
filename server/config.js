@@ -88,6 +88,11 @@ if (!env.JWT_SECRET) {
   console.log(`${warning} Para entorno local es aceptable.`);
 }
 
+if (!env.DTE_CERT_SECRET) {
+  // M-060: en este PC la clave llega desde la boveda sia-boveda, no desde .env. Solo avisa; no cambia el comportamiento.
+  console.warn('DTE_CERT_SECRET no esta en el entorno; se usa la clave derivada de JWT_SECRET. Definala en el entorno o, en el PC de desarrollo, arranque con la boveda (npm run start:boveda o iniciar_servicios_ocultos.bat).');
+}
+
 if (isProd && config.corsOrigin === '*') {
   console.warn('CORS_ORIGIN esta en "*". Configure dominios permitidos para produccion.');
 }

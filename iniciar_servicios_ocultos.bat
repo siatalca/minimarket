@@ -37,6 +37,13 @@ if defined MM_BACKEND_WAIT_SECONDS set "STARTUP_WAIT_SECONDS=%MM_BACKEND_WAIT_SE
 if defined MM_BACKEND_MAX_ATTEMPTS set "MAX_ATTEMPTS=%MM_BACKEND_MAX_ATTEMPTS%"
 if defined MM_BACKEND_INITIAL_WAIT_SECONDS set "INITIAL_WAIT_SECONDS=%MM_BACKEND_INITIAL_WAIT_SECONDS%"
 
+rem Boveda sia-boveda (M-060): si existe, el backend recibe DTE_CERT_SECRET desde ella y no desde .env.
+rem En PCs sin boveda (o con MM_SIN_BOVEDA=1) el backend se inicia igual que siempre.
+set "BOVEDA_JS=C:\SIA\htdocs\sia-boveda\bin\boveda.js"
+if defined MM_BOVEDA_JS set "BOVEDA_JS=%MM_BOVEDA_JS:"=%"
+set "USE_BOVEDA=0"
+if not "%MM_SIN_BOVEDA%"=="1" if exist "%BOVEDA_JS%" set "USE_BOVEDA=1"
+
 if exist "%ENV_FILE%" (
   for /f "usebackq tokens=1,* delims==" %%A in ("%ENV_FILE%") do (
     set "ENV_KEY=%%~A"
@@ -67,6 +74,11 @@ echo ==========================================
 echo  Backend API: !TARGET_PORT!
 echo  Print bridge: !PRINT_PORT!
 echo  BD objetivo: !DB_HOST!:!DB_PORT!
+if "!USE_BOVEDA!"=="1" (
+  echo  Boveda: si - DTE_CERT_SECRET desde sia-boveda
+) else (
+  echo  Boveda: no
+)
 echo  Pausa inicial: !INITIAL_WAIT_SECONDS!s
 if "!MAX_ATTEMPTS!"=="0" (
   echo  Reintentos: ilimitados
@@ -157,8 +169,16 @@ if errorlevel 1 goto :finish
 
 echo [INFO] Intento !ATTEMPT!: iniciando backend...
 set "LAUNCHED_PID="
-for /f "delims=" %%P in ('powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command "$p = Start-Process -FilePath '%NODE_EXE%' -ArgumentList @('%APP_JS%') -WorkingDirectory '%APP_DIR%' -WindowStyle Hidden -RedirectStandardOutput '%OUT_LOG%' -RedirectStandardError '%ERR_LOG%' -PassThru; $p.Id" 2^>nul') do (
-  set "LAUNCHED_PID=%%P"
+if "!USE_BOVEDA!"=="1" (
+  rem node boveda.js run --llaves DTE_CERT_SECRET -- "node.exe" "server.js"; las comillas se arman con [char]34
+  rem porque Start-Process no cita los elementos de -ArgumentList y node.exe vive en "C:\Program Files".
+  for /f "delims=" %%P in ('powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command "$q = [char]34; $a = $q + '!BOVEDA_JS!' + $q + ' run --llaves DTE_CERT_SECRET -- ' + $q + '%NODE_EXE%' + $q + ' ' + $q + '%APP_JS%' + $q; $p = Start-Process -FilePath '%NODE_EXE%' -ArgumentList $a -WorkingDirectory '%APP_DIR%' -WindowStyle Hidden -RedirectStandardOutput '%OUT_LOG%' -RedirectStandardError '%ERR_LOG%' -PassThru; $p.Id" 2^>nul') do (
+    set "LAUNCHED_PID=%%P"
+  )
+) else (
+  for /f "delims=" %%P in ('powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command "$p = Start-Process -FilePath '%NODE_EXE%' -ArgumentList @('%APP_JS%') -WorkingDirectory '%APP_DIR%' -WindowStyle Hidden -RedirectStandardOutput '%OUT_LOG%' -RedirectStandardError '%ERR_LOG%' -PassThru; $p.Id" 2^>nul') do (
+    set "LAUNCHED_PID=%%P"
+  )
 )
 
 if not defined LAUNCHED_PID (
@@ -180,9 +200,10 @@ goto :wait_backend
 :startup_failed
 echo [WARN] El backend no quedo escuchando en !TARGET_PORT! tras !STARTUP_WAIT_SECONDS!s.
 echo        Se intentara nuevamente cuando MySQL este disponible.
+if "!USE_BOVEDA!"=="1" echo        Si usa la boveda, revise backend-hidden-err.log: codigo 3 = llave DTE_CERT_SECRET inexistente en la boveda.
 tasklist /FI "PID eq !LAUNCHED_PID!" /FO CSV /NH 2>nul | findstr /I "\"!LAUNCHED_PID!\"" >nul
 if not errorlevel 1 (
-  taskkill /PID !LAUNCHED_PID! /F >nul 2>&1
+  taskkill /PID !LAUNCHED_PID! /T /F >nul 2>&1
 )
 timeout /t !RETRY_DELAY_SECONDS! /nobreak >nul
 goto :retry_loop
