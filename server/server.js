@@ -98,6 +98,7 @@ const {
   createLoginGuard,
   loginBlockedMessage,
 } = require('./rate_limiter');
+const { isClientNetworkReport, createClientNetworkErrorLog } = require('./client_network_errors');
 const ONE_HOUR_MS = 60 * 60 * 1000;
 // Intentos de login (reglas en rate_limiter.js: por IP, por cuenta + IP y por cuenta).
 const loginGuard = createLoginGuard();
@@ -1720,6 +1721,13 @@ function queueErrorEmailReport(source, payload = {}) {
     .catch(() => {})
     .then(() => sendErrorEmailNow(subject, text).catch(() => false));
 }
+
+// Cortes de red del navegador (M-063): sin correo inmediato ni enfriamiento; registro diario y un resumen al dia.
+const clientNetworkErrorLog = createClientNetworkErrorLog({
+  logDir: path.join(__dirname, 'logs'),
+  send: (subject, text) => sendErrorEmailNow(subject, text),
+  onError: (error) => console.error('Registro de cortes de red:', error?.message || error),
+});
 
 function buildTransportConfigFromServiceEmail(row) {
   const host = String(row?.smtp_host || '').trim();
@@ -4925,6 +4933,7 @@ if (schemaSyncOnlyMode) {
     .then(() => {
       startApiServer();
       startAutomaticBackupScheduler();
+      clientNetworkErrorLog.startScheduler();
     })
     .catch((err) => {
       console.error('Error de conexion a la base de datos:', err);
@@ -13864,6 +13873,16 @@ app.post('/api/error-report', async (req, res) => {
     const caja = sanitizeErrorText(req.body?.caja || '', 20);
     const user = sanitizeErrorText(req.body?.user || '', 40);
     const ip = sanitizeErrorText(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '', 120);
+    const kind = sanitizeErrorText(req.body?.kind || '', 20);
+    const rawOnline = req.body?.online;
+    let online = null;
+    if (rawOnline === true || rawOnline === 'true') online = true;
+    if (rawOnline === false || rawOnline === 'false') online = false;
+
+    if (isClientNetworkReport({ source, message, stack, kind, online })) {
+      clientNetworkErrorLog.record({ message, url, method, user_agent: userAgent, caja, user, online });
+      return res.json({ success: true });
+    }
 
     queueErrorEmailReport(source, {
       message,

@@ -1,5 +1,5 @@
 const API_URL = window.MinimarketApi.resolveApiBase();
-const FRONTEND_BUILD_VERSION = '20260328c';
+const FRONTEND_BUILD_VERSION = '20261216a';
 try {
     window.__MINIMARKET_BUILD = FRONTEND_BUILD_VERSION;
 } catch (_) {
@@ -7,12 +7,41 @@ try {
 
 let frontendErrorReportingBootstrapped = false;
 let frontendLastErrorReportAt = 0;
+let frontendLastNetworkReportAt = 0;
+
+function isFrontendNetworkError(error) {
+    try {
+        const net = window.MinimarketNet;
+        if (!net || typeof net.isNetworkError !== 'function') return false;
+        return net.isNetworkError(error, { online: navigator.onLine });
+    } catch (_) {
+        return false;
+    }
+}
 
 function reportClientErrorToServer(payload = {}) {
+    // Marca de corte de red (contrato M-063): el backend no manda correo inmediato por estos.
+    const isNetwork = isFrontendNetworkError(payload.error || { message: String(payload.message || '') });
+    // Enfriamiento separado: un corte de red no tapa el reporte de un error real que llegue justo después.
     const now = Date.now();
-    if ((now - frontendLastErrorReportAt) < 2500) return;
-    frontendLastErrorReportAt = now;
+    const lastAt = isNetwork ? frontendLastNetworkReportAt : frontendLastErrorReportAt;
+    if ((now - lastAt) < 2500) return;
+    if (isNetwork) frontendLastNetworkReportAt = now;
+    else frontendLastErrorReportAt = now;
     try {
+        const report = {
+            source: String(payload.source || 'frontend.unknown').slice(0, 120),
+            message: String(payload.message || '').slice(0, 2000),
+            stack: String(payload.stack || '').slice(0, 9000),
+            url: window.location.href,
+            method: payload.method || '',
+            user_agent: navigator.userAgent || '',
+            caja: String(localStorage.getItem('n_caja') || localStorage.getItem('caja') || ''),
+            user: String(localStorage.getItem('id_user') || ''),
+            online: navigator.onLine !== false,
+        };
+        if (isNetwork) report.kind = 'network';
+        // El reporte va directo (la envoltura de fetch excluye api/error-report): nunca se reintenta.
         fetch(API_URL + 'api/error-report', {
             method: 'POST',
             headers: {
@@ -20,16 +49,7 @@ function reportClientErrorToServer(payload = {}) {
                     'Content-Type': 'application/json',
                 }),
             },
-            body: JSON.stringify({
-                source: String(payload.source || 'frontend.unknown').slice(0, 120),
-                message: String(payload.message || '').slice(0, 2000),
-                stack: String(payload.stack || '').slice(0, 9000),
-                url: window.location.href,
-                method: payload.method || '',
-                user_agent: navigator.userAgent || '',
-                caja: String(localStorage.getItem('n_caja') || localStorage.getItem('caja') || ''),
-                user: String(localStorage.getItem('id_user') || ''),
-            }),
+            body: JSON.stringify(report),
         }).catch(() => {});
     } catch (_) {
         // noop
@@ -46,6 +66,7 @@ function setupFrontendErrorReporting() {
                 source: 'frontend.window.error',
                 message: event?.message || 'Error de frontend',
                 stack: event?.error?.stack || '',
+                error: event?.error,
             });
         } catch (_) {}
     });
@@ -57,6 +78,7 @@ function setupFrontendErrorReporting() {
                 source: 'frontend.unhandledrejection',
                 message: reason?.message || String(reason || 'Promise rejected'),
                 stack: reason?.stack || '',
+                error: reason,
             });
         } catch (_) {}
     });
