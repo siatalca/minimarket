@@ -11,7 +11,8 @@ function formatReceipt(result) {
     'CIERRE DE CAJA', `Caja: ${result.caja_id}`, `Turno: ${result.id_corte}`, `Cajero: ${result.cajero_id}`,
     `Fondo inicial: ${result.monto_inicial.toFixed(0)}`, `Ventas: ${result.total_ventas.toFixed(0)}`,
     `Transacciones: ${result.transacciones}`, `Efectivo ventas: ${result.total_efectivo.toFixed(0)}`,
-    `Tarjeta: ${result.total_tarjeta.toFixed(0)}`, `Mixto: ${result.total_mixto.toFixed(0)}`,
+    `Tarjeta: ${(result.total_tarjeta - result.total_transferencia).toFixed(0)}`,
+    `Transferencia: ${result.total_transferencia.toFixed(0)}`, `Mixto: ${result.total_mixto.toFixed(0)}`,
     `Entradas efectivo: ${result.entradas_dinero.toFixed(0)}`, `Abonos efectivo: ${result.abonos_efectivo.toFixed(0)}`,
     `Salidas efectivo: ${result.salidas_dinero.toFixed(0)}`, `Salidas transferencia: ${result.salidas_transferencia.toFixed(0)}`,
     `Efectivo esperado: ${result.efectivo_esperado.toFixed(0)}`, `Efectivo declarado: ${result.monto_declarado.toFixed(0)}`,
@@ -37,7 +38,7 @@ async function closeShiftCore({ database, cajaId, cajeroId, expectedShiftId = 0,
   const start = existing[0].hora_apertura;
   const params = [cajaId, cajeroId, start, shiftId];
   const [totals] = await database.query(`SELECT COUNT(*) AS transacciones, COALESCE(SUM(total), 0) AS total FROM ventas WHERE COALESCE(folio_ticket, '') NOT LIKE 'ANULADA-%' AND caja_id = ? AND usuario_id = ? AND fecha >= ? AND (turno_id = ? OR turno_id IS NULL)`, params);
-  const [cashCard] = await database.query(`SELECT COALESCE(SUM(${sql.cashAmount('v')}), 0) AS total_efectivo, COALESCE(SUM(${sql.cardAmount('v')}), 0) AS total_tarjeta FROM ventas v WHERE COALESCE(v.folio_ticket, '') NOT LIKE 'ANULADA-%' AND v.caja_id = ? AND v.usuario_id = ? AND v.fecha >= ? AND (v.turno_id = ? OR v.turno_id IS NULL)`, params);
+  const [cashCard] = await database.query(`SELECT COALESCE(SUM(${sql.cashAmount('v')}), 0) AS total_efectivo, COALESCE(SUM(${sql.cardAmount('v')}), 0) AS total_tarjeta, COALESCE(SUM(CASE WHEN LOWER(v.metodo_pago) = 'transferencia' THEN ${sql.cardAmount('v')} ELSE 0 END), 0) AS total_transferencia FROM ventas v WHERE COALESCE(v.folio_ticket, '') NOT LIKE 'ANULADA-%' AND v.caja_id = ? AND v.usuario_id = ? AND v.fecha >= ? AND (v.turno_id = ? OR v.turno_id IS NULL)`, params);
   const [mixed] = await database.query(`SELECT COALESCE(SUM(v.total), 0) AS total_mixto FROM ventas v WHERE COALESCE(v.folio_ticket, '') NOT LIKE 'ANULADA-%' AND v.caja_id = ? AND v.usuario_id = ? AND v.fecha >= ? AND (v.turno_id = ? OR v.turno_id IS NULL) AND ${sql.mixedCondition('v')}`, params);
   const [movements] = await database.query(`SELECT tipo, metodo, COALESCE(SUM(monto), 0) AS total FROM cash_movements WHERE caja_id = ? AND usuario_id = ? AND fecha >= ? AND (turno_id = ? OR turno_id IS NULL) AND fecha <= NOW() GROUP BY tipo, metodo`, params);
   const [settings] = await database.query('SELECT cut_mode FROM personalization_settings WHERE id = 1 LIMIT 1');
@@ -49,7 +50,9 @@ async function closeShiftCore({ database, cajaId, cajeroId, expectedShiftId = 0,
   const salidas = sql.sumCashExits ? sql.sumCashExits(movements, 'total') : sum(movements, 'salida', 'efectivo');
   const salidasTransferencia = sql.sumTransferExits ? sql.sumTransferExits(movements, 'total') : sum(movements, 'salida', 'transferencia');
   const inicial = amount(existing[0].monto_inicial); const esperado = inicial + totalEfectivo + abonos + entradas - salidas;
-  const tarjetaEsperada = totalTarjeta;
+  // total_tarjeta incluye las ventas por transferencia, que no pasan por la maquina de tarjetas: no se exigen al cerrar.
+  const totalTransferencia = amount(cashCard[0]?.total_transferencia);
+  const tarjetaEsperada = totalTarjeta - totalTransferencia;
   if (mode === 'ajuste_auto' && (montoDeclaradoInput === null || montoDeclaradoTarjetaInput === null
       || Number(montoDeclaradoInput) < 0 || Number(montoDeclaradoTarjetaInput) < 0)) {
     const error = new Error('Monto declarado invalido'); error.status = 400; throw error;
@@ -61,7 +64,7 @@ async function closeShiftCore({ database, cajaId, cajeroId, expectedShiftId = 0,
   await database.query(`UPDATE user_auth_sessions SET revoked_at = NOW() WHERE user_id = ? AND caja_id = ? AND revoked_at IS NULL`, [cajeroId, cajaId]);
   const result = { success: true, id_corte: shiftId, caja_id: cajaId, cajero_id: cajeroId,
     fecha: new Date().toISOString().slice(0, 10), total_ventas: amount(totals[0]?.total), transacciones: Number(totals[0]?.transacciones || 0),
-    total_efectivo: totalEfectivo, total_tarjeta: totalTarjeta, total_mixto: amount(mixed[0]?.total_mixto),
+    total_efectivo: totalEfectivo, total_tarjeta: totalTarjeta, total_transferencia: totalTransferencia, total_mixto: amount(mixed[0]?.total_mixto),
     entradas_dinero: entradas, abonos_efectivo: abonos, salidas_dinero: salidas, salidas_transferencia: salidasTransferencia,
     efectivo_esperado: esperado, monto_inicial: inicial, monto_declarado: declarado, monto_declarado_tarjeta: declaradoTarjeta,
     diferencia_efectivo: declarado - esperado, diferencia_tarjeta: declaradoTarjeta - tarjetaEsperada, mode };
