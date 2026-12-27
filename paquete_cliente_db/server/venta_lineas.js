@@ -44,4 +44,51 @@ function granelConPrecioCambiado(items, productos, esGranel) {
     }));
 }
 
-module.exports = { unirLineas, subtotalGranelValido, granelConPrecioCambiado };
+// Combos de productos distintos (precio final del pack). Mismo calculo que getCartPricingSnapshot en js/scripts.js.
+// Un combo usa una unidad de cada producto; en granel, un kilo entero: 1,5 kg entran en un solo combo.
+// El descuento de un producto no pasa del valor de las unidades que usa el combo: lo que no cabe en uno se descuenta de los otros, y el total de la venta es
+// siempre la suma de sus lineas. Modifica las lineas y devuelve el descuento total.
+function aplicarCombos(lineas, combos) {
+  const byProduct = new Map(lineas.filter((line) => !line.isCommon).map((line) => [Number(line.id), line]));
+  const units = new Map([...byProduct].map(([id, line]) => [id, Math.max(0, Math.floor(Number(line.qty || 0)))]));
+  let totalDiscount = 0;
+
+  for (const combo of [...combos].sort((a, b) => a.promotionId - b.promotionId)) {
+    const ids = [...combo.productIds].map(Number).sort((a, b) => a - b);
+    // productIds trae solo los que estan en la venta; el combo exige todos los suyos.
+    if (ids.length < 2 || ids.length !== Number(combo.productCount) || ids.some((id) => !byProduct.has(id))) continue;
+    const comboPrice = Math.round(Number(combo.comboPrice || 0));
+    const bundles = Math.min(...ids.map((id) => units.get(id)));
+    const discountPerBundle = ids.reduce((sum, id) => sum + byProduct.get(id).effectiveUnitPrice, 0) - comboPrice;
+    if (comboPrice <= 0 || bundles < 1 || !(discountPerBundle > 0)) continue;
+
+    let pending = Math.round(discountPerBundle * bundles);
+    const share = Math.floor(pending / ids.length);
+    let remainder = pending - (share * ids.length);
+    const used = new Map();
+    const discount = (line, amount) => {
+      const available = Math.min((bundles * line.effectiveUnitPrice) - (used.get(line) || 0), line.subtotal - line.comboDiscount);
+      const applied = Math.max(0, Math.min(amount, available));
+      used.set(line, (used.get(line) || 0) + applied);
+      line.comboDiscount += applied;
+      pending -= applied;
+      totalDiscount += applied;
+    };
+    ids.forEach((id) => {
+      discount(byProduct.get(id), share + (remainder > 0 ? 1 : 0));
+      remainder -= 1;
+    });
+    ids.forEach((id) => discount(byProduct.get(id), pending));
+
+    const label = `COMBO ${combo.promotionName}`;
+    ids.forEach((id) => {
+      const line = byProduct.get(id);
+      units.set(id, units.get(id) - bundles);
+      if (!line.promoLabel) line.promoLabel = label;
+      else if (!line.promoLabel.includes(label)) line.promoLabel = `${line.promoLabel} + ${label}`;
+    });
+  }
+  return totalDiscount;
+}
+
+module.exports = { unirLineas, subtotalGranelValido, granelConPrecioCambiado, aplicarCombos };

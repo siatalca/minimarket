@@ -1,5 +1,5 @@
 const API_URL = window.MinimarketApi.resolveApiBase();
-const FRONTEND_BUILD_VERSION = '20261227c';
+const FRONTEND_BUILD_VERSION = '20261227d';
 try {
     window.__MINIMARKET_BUILD = FRONTEND_BUILD_VERSION;
 } catch (_) {
@@ -5263,7 +5263,9 @@ function getCartPricingSnapshot(items = cart) {
         const availableUnits = new Map();
 
         lines.forEach((line) => {
-            if (line.isCommon || line.hasManualSubtotal) return;
+            // El granel agregado por monto tambien entra: un combo usa un kilo entero (igual que aplicarCombos,
+            // server/venta_lineas.js).
+            if (line.isCommon || (line.hasManualSubtotal && !line.isBulk)) return;
             if (!Number.isInteger(line.productId) || line.productId <= 0) return;
             lineByProductId.set(line.productId, line);
             availableUnits.set(line.productId, Math.max(0, Math.floor(Number(line.quantity || 0))));
@@ -5271,7 +5273,8 @@ function getCartPricingSnapshot(items = cart) {
 
         salesComboPromotionRules.forEach((combo) => {
             const requiredIds = (Array.isArray(combo.productIds) ? combo.productIds : [])
-                .filter((id) => lineByProductId.has(id));
+                .filter((id) => lineByProductId.has(id))
+                .sort((a, b) => a - b);
             if (requiredIds.length < 2 || requiredIds.length !== Number(combo.productIds?.length || 0)) return;
 
             const bundleCount = Math.min(...requiredIds.map((id) => Number(availableUnits.get(id) || 0)));
@@ -5294,17 +5297,32 @@ function getCartPricingSnapshot(items = cart) {
 
             const discountPerProduct = requiredIds.length > 0 ? Math.floor(totalComboDiscount / requiredIds.length) : 0;
             let discountRemainder = Math.max(0, totalComboDiscount - (discountPerProduct * requiredIds.length));
+            // El descuento de un producto no pasa del valor de las unidades que usa el combo: lo que no cabe en
+            // uno se descuenta de los otros.
+            let pendingDiscount = totalComboDiscount;
+            const usedDiscount = new Map();
+            const applyDiscount = (line, amount) => {
+                const available = Math.min(
+                    (bundleCount * line.effectiveUnitPrice) - (usedDiscount.get(line) || 0),
+                    line.subtotal - line.comboDiscountAmount
+                );
+                const applied = Math.max(0, Math.min(amount, available));
+                usedDiscount.set(line, (usedDiscount.get(line) || 0) + applied);
+                line.comboDiscountAmount += applied;
+                pendingDiscount -= applied;
+            };
             requiredIds.forEach((id) => {
                 const line = lineByProductId.get(id);
                 if (!line) return;
                 const addDiscount = discountPerProduct + (discountRemainder > 0 ? 1 : 0);
                 if (discountRemainder > 0) discountRemainder -= 1;
-                line.comboDiscountAmount = Math.max(0, roundClpAmount(Number(line.comboDiscountAmount || 0) + addDiscount));
+                applyDiscount(line, addDiscount);
                 const comboLabel = `COMBO ${String(combo.label || 'Combo')}`;
                 if (!line.promotionLabels.includes(comboLabel)) {
                     line.promotionLabels.push(comboLabel);
                 }
             });
+            requiredIds.forEach((id) => applyDiscount(lineByProductId.get(id), pendingDiscount));
         });
     }
 

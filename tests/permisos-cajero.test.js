@@ -12,7 +12,7 @@ const modules = path.join(ROOT, 'server', 'node_modules');
 const jwt = require(path.join(modules, 'jsonwebtoken'));
 const bcrypt = require(path.join(modules, 'bcryptjs'));
 const permisos = require('../server/permisos_cajero');
-const { unirLineas, subtotalGranelValido } = require('../server/venta_lineas');
+const { unirLineas, subtotalGranelValido, aplicarCombos } = require('../server/venta_lineas');
 
 const BACKENDS = {
   servidor: path.join(ROOT, 'server'),
@@ -113,10 +113,12 @@ function usuario(id, user, { admin = 0, activo = 1, si = [] } = {}) {
 }
 
 function baseFalsa() {
-  const state = { users: new Map(), log: [] };
+  const state = { users: new Map(), log: [], promos: [] };
   const productos = {
     7: { id_producto: 7, descripcion: 'Bebida', precio_venta: '900.00', utiliza_inventario: 1, cantidad_actual: 50, formato_venta: 'unidad' },
     8: { id_producto: 8, descripcion: 'Pan', precio_venta: '2200.00', utiliza_inventario: 1, cantidad_actual: 50, formato_venta: 'kilo' },
+    9: { id_producto: 9, descripcion: 'Queso', precio_venta: '8000.00', utiliza_inventario: 0, cantidad_actual: 0, formato_venta: 'granel' },
+    10: { id_producto: 10, descripcion: 'Bolsa', precio_venta: '100.00', utiliza_inventario: 0, cantidad_actual: 0, formato_venta: 'unidad' },
   };
   async function query(sql, params = []) {
     const text = sql.replace(/\s+/g, ' ').trim();
@@ -128,6 +130,13 @@ function baseFalsa() {
     if (/WHERE LOWER\(u\.user\) = LOWER\(\?\)/.test(text)) return [[...state.users.values()].filter((u) => u.user === params[0])];
     if (/^SELECT id_corte, estado, hora_apertura FROM corte_caja/.test(text)) return [[{ id_corte: 1, estado: 'abierto', hora_apertura: new Date() }]];
     if (/FROM productos p LEFT JOIN formato_venta/.test(text) && Array.isArray(params[0])) return [params[0].map((id) => productos[id]).filter(Boolean)];
+    if (/^SELECT ppi\.product_id, pp\.id AS promotion_id/.test(text)) {
+      return [state.promos.flatMap((p) => p.productos.filter((id) => params[0].includes(id)).map((id) => ({
+        product_id: id, promotion_id: p.id, promotion_name: p.nombre, promo_type: p.promo_type, min_qty: p.min_qty,
+        discount_percent: p.discount_percent, combo_price: p.combo_price,
+        ...(/COUNT\(\*\).* AS product_count/.test(text) ? { product_count: p.productos.length } : {}),
+      })))];
+    }
     if (/^(INSERT|UPDATE|DELETE|TRUNCATE|SET)/i.test(text)) return [{ affectedRows: 1, insertId: 501 }];
     return [[]];
   }
@@ -316,6 +325,63 @@ for (const [nombre, dir] of Object.entries(BACKENDS)) {
       assert.equal((await vender(comun)).body.code, 'SIN_PERMISO');
       assert.equal((await vender(comun, 2)).total, 600);
     });
+
+    await t.test('promociones y combos: el servidor registra el total que muestra la pantalla', async () => {
+      const PRECIOS = { 7: 900, 8: 2200, 9: 8000, 10: 100 };
+      const comparar = async (promos, carrito) => {
+        db.state.promos = promos;
+        const cart = carrito.map(([id, quantity, line_subtotal = 0]) => ({
+          id_producto: id, quantity, line_subtotal, precio_venta: PRECIOS[id], formato_venta: id === 8 || id === 9 ? 'granel' : 'unidad',
+        }));
+        const pantalla = totalDePantalla(promos, cart);
+        const res = await call('POST', '/api/sales', {
+          as: 4, body: { numero_ticket: 1, cajero: 4, numero_caja: 1, metodo_pago: 'efectivo', monto_efectivo: 999999, producto: cart },
+        });
+        const detalle = JSON.stringify({ promos, carrito });
+        assert.equal(res.status, 200, detalle);
+        const total = db.state.log.find((q) => /^INSERT INTO ventas /.test(q.text)).params[8];
+        const lineas = db.state.log.filter((q) => /^INSERT INTO detalle_venta /.test(q.text)).map((q) => q.params[4]);
+        assert.equal(total, pantalla.totalSubtotal, detalle);
+        assert.deepEqual(lineas, pantalla.lines.map((l) => l.subtotal), detalle);
+        assert.equal(lineas.reduce((a, b) => a + b, 0), total, detalle);
+        return total;
+      };
+      const combo = (id, combo_price, productos) => ({ id, nombre: `Combo ${id}`, promo_type: 'combo', min_qty: 1, discount_percent: 0, combo_price, productos });
+      const cantidad = (id, min_qty, discount_percent, productos) => ({ id, nombre: `Lleva ${id}`, promo_type: 'single', min_qty, discount_percent, combo_price: null, productos });
+
+      const quesoBebida = [combo(1, 7500, [9, 7])];
+      assert.equal(await comparar(quesoBebida, [[9, 1, 8000], [7, 1]]), 7500, 'granel agregado por monto');
+      assert.equal(await comparar(quesoBebida, [[9, 1], [7, 1]]), 7500, 'granel ajustado con +/-');
+      assert.equal(await comparar(quesoBebida, [[9, 1.5, 12000], [7, 2]]), 12400, 'kilo y medio: un solo combo');
+      assert.equal(await comparar(quesoBebida, [[9, 0.9, 7200], [7, 1]]), 8100, 'menos de un kilo: sin combo');
+      assert.equal(await comparar([combo(1, 5000, [9, 10])], [[9, 1, 8000], [10, 1]]), 5000, 'producto barato no queda bajo cero');
+      assert.equal(await comparar([combo(1, 9000, [9, 7, 10])], [[9, 1, 8000], [7, 1]]), 8900, 'combo incompleto no aplica');
+      assert.equal(await comparar([cantidad(1, 2, 50, [9])], [[9, 2.5]]), 20000, 'promocion por cantidad no aplica a granel');
+      assert.equal(await comparar([combo(2, 7000, [9, 7]), combo(1, 7500, [9, 7])], [[9, 1, 8000], [7, 1]]), 7500, 'mismo orden de combos');
+
+      let semilla = 20261227;
+      const azar = (n) => { semilla = (semilla * 1103515245 + 12345) % 2147483648; return Math.floor((semilla / 2147483648) * n); };
+      let conDescuento = 0;
+      for (let i = 0; i < 300; i += 1) {
+        const promos = [];
+        for (let id = 1; id <= 1 + azar(3); id += 1) {
+          const ids = [7, 8, 9, 10].filter(() => azar(3) > 0);
+          if (azar(4) === 0) promos.push(cantidad(id, 2 + azar(2), 10 + azar(40), ids.length ? ids : [7]));
+          else if (ids.length > 1) promos.push(combo(id, 100 + azar(9000), ids));
+        }
+        const carrito = [7, 8, 9, 10].filter(() => azar(4) > 0).map((id) => {
+          if (id === 7 || id === 10) return [id, 1 + azar(5)];
+          if (azar(2)) return [id, (1 + azar(3500)) / 1000];
+          const monto = 100 + azar(25000);
+          return [id, Number((monto / PRECIOS[id]).toFixed(3)), monto];
+        });
+        if (!carrito.length) continue;
+        const total = await comparar(promos, carrito);
+        if (total < carrito.reduce((a, [id, q, m]) => a + (m || Math.round(q * PRECIOS[id])), 0)) conDescuento += 1;
+      }
+      assert.ok(conDescuento > 50, `carritos con descuento: ${conDescuento}`);
+      db.state.promos = [];
+    });
   });
 }
 
@@ -325,6 +391,36 @@ function funcionesDePantalla(nombres, globales) {
   const code = nombres.map((n) => source.match(new RegExp(`^(async )?function ${n}\\([\\s\\S]*?^}`, 'm'))[0]).join('\n');
   return new Function(...Object.keys(globales), `${code}\nreturn { ${nombres.join(', ')} };`)(...Object.values(globales));
 }
+
+function totalDePantalla(promos, cart) {
+  const source = fs.readFileSync(path.join(ROOT, 'js', 'scripts.js'), 'utf8').replace(/\r\n/g, '\n');
+  const code = ['roundClpAmount', 'roundPromotionalUnitToNearestTen', 'normalizePromotionProductIds', 'normalizeText', 'normalizeSaleFormatValue',
+    'resolveProductSaleFormat', 'isBulkSaleProduct', 'parseSinglePromotionPattern', 'formatPromotionNumberInputValue',
+    'buildSalesSinglePromotionRuleMap', 'buildSalesComboPromotionRules', 'resolveCartItemSinglePromotionRule',
+    'calculateSinglePromotionLinePricing', 'getCartPricingSnapshot',
+  ].map((n) => source.match(new RegExp(`^function ${n}\\([\\s\\S]*?^}`, 'm'))[0]).join('\n');
+  return new Function('promos', 'cart', `let salesPromotionRulesByProduct, salesComboPromotionRules;
+    ${code}
+    salesPromotionRulesByProduct = buildSalesSinglePromotionRuleMap(promos);
+    salesComboPromotionRules = buildSalesComboPromotionRules(promos);
+    return getCartPricingSnapshot(cart);`)(promos, cart);
+}
+
+test('combos que comparten productos: ninguno consume el valor de las unidades del otro', () => {
+  const linea = (id, qty, precio) => ({ id, qty, subtotal: qty * precio, effectiveUnitPrice: precio, comboDiscount: 0 });
+  const lineas = [linea(1, 4, 100), linea(2, 4, 400), linea(3, 2, 700), linea(4, 3, 6500)];
+  const descuento = aplicarCombos(lineas, [
+    { promotionId: 1, promotionName: 'ABD', comboPrice: 4600, productCount: 3, productIds: [1, 2, 4] },
+    { promotionId: 2, promotionName: 'AB', comboPrice: 400, productCount: 2, productIds: [1, 2] },
+  ]);
+  assert.equal(lineas.reduce((a, l) => a + l.subtotal, 0) - descuento, 15600);
+  const promos = [
+    { id: 1, nombre: 'ABD', promo_type: 'combo', combo_price: 4600, productos: [1, 2, 4] },
+    { id: 2, nombre: 'AB', promo_type: 'combo', combo_price: 400, productos: [1, 2] },
+  ];
+  const cart = lineas.map((l) => ({ id_producto: l.id, quantity: l.qty, precio_venta: l.effectiveUnitPrice, formato_venta: 'unidad' }));
+  assert.equal(totalDePantalla(promos, cart).totalSubtotal, 15600);
+});
 
 test('granel en pantalla: sumar montos calza con el servidor y usa el precio nuevo', () => {
   const { sumarGranel } = funcionesDePantalla(['sumarGranel'], {});

@@ -55,7 +55,7 @@ const { decideShiftOperation, buildReviewModeMessage } = require('./shift_operat
 const { isUserActive } = require('./user_status');
 // Permisos de cajero por ruta y pase de autorizacion temporal (M-066).
 const { CABECERA_AUTORIZACION, SIN_PERMISO, permisosDeSeccion, createPermisosCajero } = require('./permisos_cajero');
-const { unirLineas, subtotalGranelValido, granelConPrecioCambiado } = require('./venta_lineas');
+const { unirLineas, subtotalGranelValido, granelConPrecioCambiado, aplicarCombos } = require('./venta_lineas');
 const { openShiftWindowSql } = require('./shift_window');
 const {
   applyInventoryDelta, computeCancellationRestock, recordInventoryMovement, parseStrictQuantity, roundQty,
@@ -15259,7 +15259,10 @@ app.post('/api/sales', async (req, res) => {
 
       const [promotionRows] = await connection.query(
         `SELECT ppi.product_id, pp.id AS promotion_id, pp.nombre AS promotion_name,
-                pp.promo_type, pp.min_qty, pp.discount_percent, pp.combo_price
+                pp.promo_type, pp.min_qty, pp.discount_percent, pp.combo_price,
+                (SELECT COUNT(*) FROM product_promotion_items ppc
+                 INNER JOIN productos pc ON pc.id_producto = ppc.product_id
+                 WHERE ppc.promotion_id = pp.id) AS product_count
          FROM product_promotion_items ppi
          INNER JOIN product_promotions pp ON pp.id = ppi.promotion_id
          WHERE ppi.product_id IN (?) AND pp.is_active = 1`,
@@ -15277,6 +15280,7 @@ app.post('/api/sales', async (req, res) => {
               promotionId,
               promotionName: row.promotion_name || 'Combo',
               comboPrice: Number(row.combo_price || 0),
+              productCount: Number(row.product_count || 0),
               productIds: new Set(),
             });
           }
@@ -15336,8 +15340,9 @@ app.post('/api/sales', async (req, res) => {
       let promoLabel = null;
       const promoCandidates = singlePromotionRulesByProduct.get(item.id) || [];
       // El formato sale de la base; el monto del granel solo vale si calza con cantidad x precio.
+      const isBulk = normalizeSaleFormatName(record.formato_venta) === 'granel';
       const bulkSubtotal = subtotalGranelValido({
-        esGranel: normalizeSaleFormatName(record.formato_venta) === 'granel',
+        esGranel: isBulk,
         cantidad: item.qty,
         precio: Number(record.precio_venta || 0),
         subtotal: item.lineSubtotal,
@@ -15346,7 +15351,8 @@ app.post('/api/sales', async (req, res) => {
         ? Math.max(0, toClpAmount(basePrice * item.qty, 0))
         : bulkSubtotal;
 
-      if (promoCandidates.length && bulkSubtotal === null) {
+      // Las promociones por cantidad son por unidades: no aplican a granel (la pantalla tampoco las aplica).
+      if (promoCandidates.length && !isBulk) {
         const applicable = promoCandidates
           .filter((promo) => promo.minQty > 0 && item.qty >= promo.minQty && promo.discountPercent > 0)
           .sort((a, b) => b.discountPercent - a.discountPercent)[0];
@@ -15398,60 +15404,7 @@ app.post('/api/sales', async (req, res) => {
 
     // Aplicar combos de productos distintos (precio final de pack).
     if (comboPromotionMap.size > 0) {
-      const nonCommonItems = resolvedItems.filter((item) => !item.isCommon);
-      const itemByProductId = new Map(nonCommonItems.map((item) => [Number(item.id), item]));
-      const availableUnits = new Map(nonCommonItems.map((item) => [Number(item.id), Number(item.qty || 0)]));
-
-      const comboPromotions = Array.from(comboPromotionMap.values()).map((promo) => ({
-        ...promo,
-        productIds: Array.from(promo.productIds || []),
-      }));
-
-      for (const combo of comboPromotions) {
-        const required = combo.productIds.filter((id) => itemByProductId.has(id));
-        if (required.length < 2 || required.length !== combo.productIds.length) {
-          continue;
-        }
-        const bundleCount = Math.min(...required.map((id) => Number(availableUnits.get(id) || 0)));
-        if (!Number.isFinite(bundleCount) || bundleCount < 1) {
-          continue;
-        }
-
-        const bundleBasePrice = required.reduce((acc, id) => {
-          const item = itemByProductId.get(id);
-          return acc + Number(item?.effectiveUnitPrice || 0);
-        }, 0);
-        const comboPrice = Number(combo.comboPrice || 0);
-        const discountPerBundle = bundleBasePrice - comboPrice;
-        if (!Number.isFinite(discountPerBundle) || discountPerBundle <= 0) {
-          continue;
-        }
-
-        const totalDiscount = Math.max(0, toClpAmount(discountPerBundle * bundleCount, 0));
-        const discountPerProduct = required.length > 0 ? Math.floor(totalDiscount / required.length) : 0;
-        let discountRemainder = Math.max(0, totalDiscount - (discountPerProduct * required.length));
-
-        required.forEach((id) => {
-          availableUnits.set(id, Math.max(0, Number(availableUnits.get(id) || 0) - bundleCount));
-          const item = itemByProductId.get(id);
-          if (!item) return;
-          const addDiscount = discountPerProduct + (discountRemainder > 0 ? 1 : 0);
-          if (discountRemainder > 0) {
-            discountRemainder -= 1;
-          }
-          item.comboDiscount = Math.max(0, toClpAmount(Number(item.comboDiscount || 0), 0) + addDiscount);
-          const comboLabel = `COMBO ${combo.promotionName}`;
-          if (item.promoLabel) {
-            if (!item.promoLabel.includes(comboLabel)) {
-              item.promoLabel = `${item.promoLabel} + ${comboLabel}`;
-            }
-          } else {
-            item.promoLabel = comboLabel;
-          }
-        });
-
-        total = Math.max(0, toClpAmount(total - totalDiscount, 0));
-      }
+      total -= aplicarCombos(resolvedItems, [...comboPromotionMap.values()]);
     }
 
     total = Math.max(0, toClpAmount(total, 0));
