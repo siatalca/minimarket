@@ -2819,7 +2819,7 @@ async function getTicketSettingsForCaja(cajaId, executor = db) {
 
 async function getCutPaymentSettings(executor = db) {
   const [rows] = await executor.query(
-    `SELECT card_enabled, mixed_enabled, usd_enabled, transfer_enabled, check_enabled, voucher_enabled
+    `SELECT card_enabled, mixed_enabled, transfer_enabled
      FROM personalization_settings
      WHERE id = 1
      LIMIT 1`
@@ -3041,16 +3041,10 @@ function normalizeCutPaymentMethodKey(methodRaw = '') {
 function getEnabledCutPaymentMethodKeys(paymentSettings = null) {
   const cardEnabled = normalizeBool(paymentSettings?.card_enabled, true);
   const mixedEnabled = normalizeBool(paymentSettings?.mixed_enabled, true);
-  const usdEnabled = normalizeBool(paymentSettings?.usd_enabled, false);
   const transferEnabled = normalizeBool(paymentSettings?.transfer_enabled, false);
-  const checkEnabled = normalizeBool(paymentSettings?.check_enabled, false);
-  const voucherEnabled = normalizeBool(paymentSettings?.voucher_enabled, false);
   const keys = new Set(['efectivo']);
   if (cardEnabled || mixedEnabled) keys.add('tarjeta');
-  if (usdEnabled) keys.add('dolares');
   if (transferEnabled) keys.add('transferencia');
-  if (checkEnabled) keys.add('cheque');
-  if (voucherEnabled) keys.add('vale');
   return keys;
 }
 
@@ -6215,9 +6209,8 @@ app.post('/api/dte/print-test-58mm', async (req, res) => {
 app.get('/api/payment-settings', async (req, res) => {
   try {
     const [rows] = await db.query(
-      `SELECT cash_strict_amount, usd_enabled, usd_exchange_rate, card_enabled,
-              card_fee_enabled, card_fee_percent, transfer_enabled, check_enabled,
-              voucher_enabled, mixed_enabled
+      `SELECT cash_strict_amount, card_enabled,
+              card_fee_enabled, card_fee_percent, transfer_enabled, mixed_enabled
        FROM personalization_settings
        WHERE id = 1
        LIMIT 1`
@@ -6234,9 +6227,6 @@ app.get('/api/payment-settings', async (req, res) => {
 app.put('/api/payment-settings', async (req, res) => {
   const payload = req.body || {};
   const cashStrictAmount = normalizeBool(payload.cash_strict_amount, false);
-  const usdEnabled = normalizeBool(payload.usd_enabled, false);
-  const usdExchangeRateRaw = Number(payload.usd_exchange_rate);
-  const usdExchangeRate = Number.isFinite(usdExchangeRateRaw) && usdExchangeRateRaw > 0 ? usdExchangeRateRaw : 950;
   const cardEnabled = normalizeBool(payload.card_enabled, true);
   const cardFeeEnabled = normalizeBool(payload.card_fee_enabled, false);
   const cardFeePercentRaw = Number(payload.card_fee_percent);
@@ -6244,27 +6234,21 @@ app.put('/api/payment-settings', async (req, res) => {
     ? Math.max(0, Math.min(100, cardFeePercentRaw))
     : 0;
   const transferEnabled = normalizeBool(payload.transfer_enabled, false);
-  const checkEnabled = normalizeBool(payload.check_enabled, false);
-  const voucherEnabled = normalizeBool(payload.voucher_enabled, false);
   const mixedEnabled = normalizeBool(payload.mixed_enabled, true);
 
   try {
     await db.query(
       `UPDATE personalization_settings
-       SET cash_strict_amount = ?, usd_enabled = ?, usd_exchange_rate = ?,
+       SET cash_strict_amount = ?, usd_enabled = 0,
            card_enabled = ?, card_fee_enabled = ?, card_fee_percent = ?,
-           transfer_enabled = ?, check_enabled = ?, voucher_enabled = ?, mixed_enabled = ?
+           transfer_enabled = ?, check_enabled = 0, voucher_enabled = 0, mixed_enabled = ?
        WHERE id = 1`,
       [
         cashStrictAmount,
-        usdEnabled,
-        usdExchangeRate,
         cardEnabled,
         cardFeeEnabled,
         cardFeePercent,
         transferEnabled,
-        checkEnabled,
-        voucherEnabled,
         mixedEnabled,
       ]
     );
@@ -9957,6 +9941,10 @@ function buildReportSalesWhereFromQuery(query = {}, alias = 'v') {
   };
 }
 
+// Medios que se aceptan hoy. Dolares, cheque y vale se retiraron: siguen en las listas de abajo solo para leer y
+// totalizar ventas antiguas.
+const ACTIVE_SALE_PAYMENT_METHODS = new Set(['efectivo', 'tarjeta', 'mixto', 'transferencia']);
+const RETIRED_PAYMENT_METHODS = new Set(['dolares', 'cheque', 'vale']);
 const CARD_LIKE_PAYMENT_METHODS = ['tarjeta', 'dolares', 'transferencia', 'cheque', 'vale'];
 const SALE_PAYMENT_METHODS = ['efectivo', ...CARD_LIKE_PAYMENT_METHODS, 'otro'];
 
@@ -11910,7 +11898,6 @@ app.put('/api/sales/:saleId/payment', async (req, res) => {
   const cajeroId = toInt(req.body?.cajero ?? req.query?.cajero);
   const authUserId = toInt(req.user?.sub);
   const methodRaw = String(req.body?.metodo_pago || '').trim().toLowerCase();
-  const allowedMethods = new Set(['efectivo', 'tarjeta', 'mixto', 'dolares', 'transferencia', 'cheque', 'vale']);
   const efectivoIn = toNumber(req.body?.monto_efectivo);
   const tarjetaIn = toNumber(req.body?.monto_tarjeta);
 
@@ -11920,7 +11907,7 @@ app.put('/api/sales/:saleId/payment', async (req, res) => {
   if (!saleId) {
     return res.status(400).json({ message: 'Venta invalida' });
   }
-  if (!allowedMethods.has(methodRaw)) {
+  if (!ACTIVE_SALE_PAYMENT_METHODS.has(methodRaw)) {
     return res.status(400).json({ message: 'Metodo de pago invalido' });
   }
 
@@ -12830,10 +12817,14 @@ app.post('/api/cash-movements', async (req, res) => {
     ? req.body.provider_name.trim().slice(0, 120)
     : '';
   const allowedTypes = new Set(['entrada', 'salida', 'abono']);
-  const allowedMethods = new Set(['efectivo', 'tarjeta', 'dolares', 'transferencia', 'cheque', 'vale', 'otro']);
+  const allowedMethods = new Set(['efectivo', 'tarjeta', 'transferencia', 'otro']);
 
   if (!cajaId || !cajeroId || !allowedTypes.has(tipoRaw) || monto === null || monto <= 0) {
     return res.status(400).json({ message: 'Datos inválidos para movimiento de caja' });
+  }
+  // Se rechaza en vez de caer en 'efectivo' (abajo), que descuadraria la caja.
+  if (RETIRED_PAYMENT_METHODS.has(metodoRaw)) {
+    return res.status(400).json({ message: 'Metodo de pago invalido' });
   }
   const metodo = allowedMethods.has(metodoRaw) ? metodoRaw : 'efectivo';
 
@@ -15133,14 +15124,13 @@ app.post('/api/sales', async (req, res) => {
   const cajaId = toInt(numero_caja);
 
   const paymentMethod = toText(metodo_pago, 20);
-  const allowedMethods = new Set(['efectivo', 'tarjeta', 'mixto', 'dolares', 'transferencia', 'cheque', 'vale']);
   const efectivoIn = toNumber(req.body?.monto_efectivo);
   const tarjetaIn = toNumber(req.body?.monto_tarjeta);
 
   if (!ticketNumber || !cajeroId || !cajaId || !paymentMethod) {
     return res.status(400).json({ error: 'Datos incompletos o invalidos' });
   }
-  if (!allowedMethods.has(paymentMethod)) {
+  if (!ACTIVE_SALE_PAYMENT_METHODS.has(paymentMethod)) {
     return res.status(400).json({ error: 'Metodo de pago invalido' });
   }
   if (!Array.isArray(producto) || producto.length === 0) {

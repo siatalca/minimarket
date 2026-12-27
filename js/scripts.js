@@ -1,5 +1,5 @@
 const API_URL = window.MinimarketApi.resolveApiBase();
-const FRONTEND_BUILD_VERSION = '20261216a';
+const FRONTEND_BUILD_VERSION = '20261227a';
 try {
     window.__MINIMARKET_BUILD = FRONTEND_BUILD_VERSION;
 } catch (_) {
@@ -3508,17 +3508,11 @@ async function fetchCutDepartmentBreakdown(scope = 'session') {
 function getEnabledCutMethods(paymentSettings) {
     const cardEnabled = normalizeSettingBool(paymentSettings?.card_enabled, true);
     const mixedEnabled = normalizeSettingBool(paymentSettings?.mixed_enabled, true);
-    const usdEnabled = normalizeSettingBool(paymentSettings?.usd_enabled, false);
     const transferEnabled = normalizeSettingBool(paymentSettings?.transfer_enabled, false);
-    const checkEnabled = normalizeSettingBool(paymentSettings?.check_enabled, false);
-    const voucherEnabled = normalizeSettingBool(paymentSettings?.voucher_enabled, false);
 
     const methods = [{ key: 'efectivo', label: 'Efectivo' }];
     if (cardEnabled || mixedEnabled) methods.push({ key: 'tarjeta', label: 'Tarjeta' });
-    if (usdEnabled) methods.push({ key: 'dolares', label: 'Dolares' });
     if (transferEnabled) methods.push({ key: 'transferencia', label: 'Transferencia' });
-    if (checkEnabled) methods.push({ key: 'cheque', label: 'Cheque' });
-    if (voucherEnabled) methods.push({ key: 'vale', label: 'Vale' });
     return methods;
 }
 
@@ -5472,10 +5466,7 @@ function resetPaymentInputs() {
         'efectivoMixto',
         'tarjetaMixto',
         'referenciaTarjeta',
-        'referenciaDolares',
         'referenciaTransferencia',
-        'referenciaCheque',
-        'referenciaVale',
     ];
     fields.forEach((id) => {
         const el = document.getElementById(id);

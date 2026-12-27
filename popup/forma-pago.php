@@ -69,16 +69,6 @@
                     </section>
 
                     <section class="settings-card">
-                        <h3>Dolares americanos</h3>
-                        <label class="settings-line" style="margin-bottom:8px;">
-                            <input id="pay-usd-enabled" type="checkbox">
-                            <span>Habilitar cobro en dolares.</span>
-                        </label>
-                        <label for="pay-usd-rate" style="display:block; margin-bottom:4px;">Tipo de cambio</label>
-                        <input id="pay-usd-rate" class="settings-field" type="number" min="1" step="0.01" value="950">
-                    </section>
-
-                    <section class="settings-card">
                         <h3>Tarjeta credito/debito</h3>
                         <label class="settings-line" style="margin-bottom:8px;">
                             <input id="pay-card-enabled" type="checkbox">
@@ -96,8 +86,6 @@
                         <h3>Otras formas</h3>
                         <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:10px;">
                             <label class="settings-line"><input id="pay-transfer-enabled" type="checkbox"><span>Transferencia bancaria</span></label>
-                            <label class="settings-line"><input id="pay-check-enabled" type="checkbox"><span>Cheque</span></label>
-                            <label class="settings-line"><input id="pay-voucher-enabled" type="checkbox"><span>Vales promocionales</span></label>
                             <label class="settings-line"><input id="pay-mixed-enabled" type="checkbox"><span>Pago mixto</span></label>
                         </div>
                     </section>
@@ -113,6 +101,6 @@
     </div>
 
     <script src="../js/api_base.js?v=20261003a"></script>
-    <script src="../js/payment_settings.js?v=20261003a"></script>
+    <script src="../js/payment_settings.js?v=20261227a"></script>
 </body>
 </html>

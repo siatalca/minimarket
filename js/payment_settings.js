@@ -64,28 +64,20 @@ function getNumberValue(id, fallback = 0) {
 function getFormPayload() {
     return {
         cash_strict_amount: document.getElementById('pay-cash-strict')?.checked ?? false,
-        usd_enabled: document.getElementById('pay-usd-enabled')?.checked ?? false,
-        usd_exchange_rate: getNumberValue('pay-usd-rate', 950),
         card_enabled: document.getElementById('pay-card-enabled')?.checked ?? true,
         card_fee_enabled: document.getElementById('pay-card-fee-enabled')?.checked ?? false,
         card_fee_percent: getNumberValue('pay-card-fee-percent', 0),
         transfer_enabled: document.getElementById('pay-transfer-enabled')?.checked ?? false,
-        check_enabled: document.getElementById('pay-check-enabled')?.checked ?? false,
-        voucher_enabled: document.getElementById('pay-voucher-enabled')?.checked ?? false,
         mixed_enabled: document.getElementById('pay-mixed-enabled')?.checked ?? true,
     };
 }
 
 function fillForm(settings) {
     setChecked('pay-cash-strict', settings.cash_strict_amount);
-    setChecked('pay-usd-enabled', settings.usd_enabled);
-    setValue('pay-usd-rate', Number(settings.usd_exchange_rate ?? 950));
     setChecked('pay-card-enabled', settings.card_enabled);
     setChecked('pay-card-fee-enabled', settings.card_fee_enabled);
     setValue('pay-card-fee-percent', Number(settings.card_fee_percent ?? 0));
     setChecked('pay-transfer-enabled', settings.transfer_enabled);
-    setChecked('pay-check-enabled', settings.check_enabled);
-    setChecked('pay-voucher-enabled', settings.voucher_enabled);
     setChecked('pay-mixed-enabled', settings.mixed_enabled);
 }
 
@@ -94,14 +86,10 @@ let initialSnapshot = '';
 function normalizePayload(payload) {
     return {
         cash_strict_amount: Boolean(payload.cash_strict_amount),
-        usd_enabled: Boolean(payload.usd_enabled),
-        usd_exchange_rate: Number(payload.usd_exchange_rate || 0),
         card_enabled: Boolean(payload.card_enabled),
         card_fee_enabled: Boolean(payload.card_fee_enabled),
         card_fee_percent: Number(payload.card_fee_percent || 0),
         transfer_enabled: Boolean(payload.transfer_enabled),
-        check_enabled: Boolean(payload.check_enabled),
-        voucher_enabled: Boolean(payload.voucher_enabled),
         mixed_enabled: Boolean(payload.mixed_enabled),
     };
 }

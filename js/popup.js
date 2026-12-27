@@ -112,10 +112,7 @@ document.addEventListener("DOMContentLoaded", () => {
             efectivo: true,
             tarjeta: Boolean(Number(settings.card_enabled ?? 1)),
             mixto: Boolean(Number(settings.mixed_enabled ?? 1)),
-            dolares: Boolean(Number(settings.usd_enabled ?? 0)),
             transferencia: Boolean(Number(settings.transfer_enabled ?? 0)),
-            cheque: Boolean(Number(settings.check_enabled ?? 0)),
-            vale: Boolean(Number(settings.voucher_enabled ?? 0)),
         };
 
         tabs.forEach((tab) => {
@@ -158,10 +155,7 @@ document.addEventListener("DOMContentLoaded", () => {
         applyPaymentSettings({
             card_enabled: 1,
             mixed_enabled: 1,
-            usd_enabled: 0,
             transfer_enabled: 0,
-            check_enabled: 0,
-            voucher_enabled: 0,
             cash_strict_amount: 0,
         });
     };

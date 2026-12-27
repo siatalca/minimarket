@@ -160,21 +160,9 @@
                                 <div class="tab-img"><img src="./img/mixto.png"></div>
                                 <div class="tab-texto"><span>Mixto</span></div>
                             </div>
-                            <div class="tab" data-tab="dolares" data-payment-method="dolares">
-                                <div class="tab-img"><img src="./img/dolar.png"></div>
-                                <div class="tab-texto"><span>Dólares</span></div>
-                            </div>
                             <div class="tab" data-tab="transferencia" data-payment-method="transferencia">
                                 <div class="tab-img"><img src="./img/transferencia.png"></div>
                                 <div class="tab-texto"><span>Transferencia</span></div>
-                            </div>
-                            <div class="tab" data-tab="cheque" data-payment-method="cheque">
-                                <div class="tab-img"><img src="./img/cheque.png"></div>
-                                <div class="tab-texto"><span>Cheque</span></div>
-                            </div>
-                            <div class="tab" data-tab="vale" data-payment-method="vale">
-                                <div class="tab-img"><img src="./img/vale.png"></div>
-                                <div class="tab-texto"><span>Vale</span></div>
                             </div>
                         </div>
                     </div>
@@ -211,28 +199,10 @@
                                 <div class="div6"><input id="cambioMixto" type="text" readonly></div>
                             </div>
                         </div>
-                        <div id="dolares" class="tab-metodo-pago-content" data-payment-method="dolares">
-                            <div class="parent">
-                                <div class="div1">Referencia:</div>
-                                <div class="div2"><input id="referenciaDolares" type="text" placeholder=""></div>
-                            </div>
-                        </div>
                         <div id="transferencia" class="tab-metodo-pago-content" data-payment-method="transferencia">
                             <div class="parent">
                                 <div class="div1">Referencia:</div>
                                 <div class="div2"><input id="referenciaTransferencia" type="text" placeholder=""></div>
-                            </div>
-                        </div>
-                        <div id="cheque" class="tab-metodo-pago-content" data-payment-method="cheque">
-                            <div class="parent">
-                                <div class="div1">Número de cheque:</div>
-                                <div class="div2"><input id="referenciaCheque" type="text" placeholder=""></div>
-                            </div>
-                        </div>
-                        <div id="vale" class="tab-metodo-pago-content" data-payment-method="vale">
-                            <div class="parent">
-                                <div class="div1">Folio/Referencia:</div>
-                                <div class="div2"><input id="referenciaVale" type="text" placeholder=""></div>
                             </div>
                         </div>
                     </div>
@@ -554,10 +524,7 @@
                                         <option value="efectivo">Efectivo</option>
                                         <option value="tarjeta">Tarjeta</option>
                                         <option value="mixto">Mixto</option>
-                                        <option value="dolares">D&oacute;lares</option>
                                         <option value="transferencia">Transferencia</option>
-                                        <option value="cheque">Cheque</option>
-                                        <option value="vale">Vale</option>
                                     </select>
                                 </div>
                                 <div id="sales-history-mixed-fields" class="sales-history-mixed-fields hidden">
