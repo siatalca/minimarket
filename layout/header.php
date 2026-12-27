@@ -15,6 +15,7 @@
     <link rel="stylesheet" href="./css/popup.css?v=20260320a">
 
     <script src="./js/api_base.js?v=20261003a"></script>
+    <script src="./js/autorizacion_seccion.js?v=20261227a"></script>
     <script src="./js/session_reservation.js?v=20261124a"></script>
     <script src="./js/acceso_sia.js?v=20261205a"></script>
 

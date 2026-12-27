@@ -701,7 +701,11 @@ test('HTTP: ajuste sin caja exige motivo (400 MOTIVO_REQUERIDO); con motivo qued
 test('HTTP: token normal (con caja) sin cambios: caja de la sesion, sin_caja = 0 y motivo opcional', async () => {
   fakeDb.reset();
   const token = jwt.sign({ sub: 2, name: 'cajera' }, fakeConfig.jwtSecret, { expiresIn: 600 });
-  const res = await call('PUT', '/api/productos/780/inventory', { token, body: { cantidad_delta: -1, movement_type: 'ajuste', caja_id: 3 } });
+  const adjust = () => call('PUT', '/api/productos/780/inventory', { token, body: { cantidad_delta: -1, movement_type: 'ajuste', caja_id: 3 } });
+  // Desde M-066 tambien con caja se exige el permiso de ajustar.
+  assert.equal((await adjust()).status, 403);
+  fakeDb.state.users.get(2).inventario_ajustar = 1;
+  const res = await adjust();
   assert.equal(res.status, 200);
   const insert = fakeDb.state.log.find((q) => /INSERT INTO inventory_movements/.test(q.sql));
   assert.deepEqual([insert.params[8], insert.params[10]], [3, 0]);

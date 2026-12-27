@@ -8,6 +8,7 @@
     <link rel="stylesheet" href="../css/root.css">
     <link rel="stylesheet" href="../css/popUpStyle.css">
     <script src="../js/api_base.js?v=20261003a"></script>
+    <script src="../js/autorizacion_seccion.js?v=20261227a"></script>
     <script src="../js/html_escape.js?v=20261112a"></script>
     <script src="../js/functions.js?v=20261112b"></script>
     <style>

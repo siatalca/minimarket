@@ -309,8 +309,8 @@ function open_w(popUpReference) {
     return;
   }
 
-  // Opciones que el servidor solo deja guardar a administradores: con la autorizacion temporal el token
-  // sigue siendo del cajero, asi que no se abren aunque se llamen por atajo o consola (M-045).
+  // Opciones que el servidor solo deja usar a administradores con su propia sesion: la autorizacion
+  // temporal no las abre, tampoco por atajo o consola (M-045).
   const configGuard = window.MinimarketConfigGuard;
   if (configGuard) {
     const access = configGuard.checkConfigPopupAccess(popUpReference, configGuard.readSessionRole(localStorage));
@@ -354,7 +354,7 @@ function open_w(popUpReference) {
   ]);
 
   if (embeddedPopups.has(popUpReference)) {
-    openEmbeddedPopup("./popup/"+popUpReference+".php?v=20261123a");
+    openEmbeddedPopup("./popup/"+popUpReference+".php?v=20261227a");
     return;
   }
   myWindow = window.open(
@@ -666,6 +666,7 @@ function hasTemporarySectionAccess(sectionId) {
 
 function clearTemporarySectionAccess() {
   temporaryAdminSectionAccess = null;
+  window.MinimarketAutorizacion?.borrar();
 }
 
 function canAccessSection(sectionId) {
@@ -730,6 +731,7 @@ async function verifyAdminCredentialsForSectionElevation(username, password, sec
     ok: true,
     adminName: String(data?.nombre || data?.username || '').trim() || String(username || '').trim(),
     adminId: Number(data?.id || 0) || null,
+    sectionToken: String(data?.section_token || ''),
   };
 }
 
@@ -797,6 +799,8 @@ async function promptForAdminSectionAccess(sectionId) {
       adminName: result.adminName || usernameClean,
       adminId: result.adminId || null,
     };
+    // El servidor reconoce la autorización con este pase (js/autorizacion_seccion.js).
+    window.MinimarketAutorizacion?.guardar(result.sectionToken, clearTemporarySectionAccess);
     return true;
   } catch (error) {
     if (typeof window.appAlert === 'function') {

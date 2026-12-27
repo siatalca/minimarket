@@ -1,8 +1,8 @@
 // Guarda de las opciones de Configuración que el servidor solo deja usar a administradores (M-045).
 //
-// La autorización temporal de administrador (verify-admin en js/functions.js) solo abre la pantalla de
-// Configuración: el token sigue siendo el del cajero, así que los endpoints protegidos con
-// requireAdministrator o requireAdminSia (server/server.js) responden 403. Estas opciones se ocultan en
+// La autorización temporal de administrador (verify-admin en js/functions.js) abre la pantalla de
+// Configuración y sus opciones comunes (M-066), pero la sesión sigue siendo la del cajero: los endpoints
+// protegidos con requireAdministrator o requireAdminSia (server/server.js) responden 403. Estas opciones se ocultan en
 // content/configuracion.php (data-admin-only / data-admin-sia-only) y aquí se bloquea abrirlas por atajo,
 // por consola o por la URL del popup.
 //
@@ -22,6 +22,7 @@
         cajero: 'admin', // POST /api/cajeros, PUT y DELETE /api/cajeros/:id
         'administrar-caja': 'admin', // POST /api/cajas/upsert, DELETE /api/cajas/:numero
         'clientes-app': 'admin', // /api/admin/tienda/* (registerTiendaAdminRoutes)
+        'base-datos': 'admin', // /api/database/*, /api/system/restart-backend
         'datos-negocio': 'admin_sia', // GET y PUT /api/business-owner-settings
         'notificar-correo': 'admin_sia', // /api/service-email-settings
         'respaldo-automatico': 'admin_sia', // /api/admin/automatic-backup-settings, /api/admin/automatic-backups/run

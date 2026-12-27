@@ -29,7 +29,7 @@ test('rol de la sesión: cajero, administrador y admin_sia', () => {
 
 test('cajero con autorización temporal no abre opciones protegidas; sí las demás', () => {
   const cajero = { isAdmin: false, isAdminSia: false };
-  for (const ref of ['cajero', 'administrar-caja', 'opciones-Habilitadas', 'clientes-app']) {
+  for (const ref of ['cajero', 'administrar-caja', 'opciones-Habilitadas', 'clientes-app', 'base-datos']) {
     const result = guard.checkConfigPopupAccess(ref, cajero);
     assert.equal(result.allowed, false, ref);
     assert.equal(result.message, guard.MESSAGE_ADMIN);
@@ -37,7 +37,7 @@ test('cajero con autorización temporal no abre opciones protegidas; sí las dem
   for (const ref of ['datos-negocio', 'notificar-correo', 'respaldo-automatico']) {
     assert.equal(guard.checkConfigPopupAccess(ref, cajero).message, guard.MESSAGE_ADMIN_SIA, ref);
   }
-  for (const ref of ['ticket', 'impresora', 'sucursales', 'base-datos', 'forma-pago', 'qr-consulta']) {
+  for (const ref of ['ticket', 'impresora', 'sucursales', 'forma-pago', 'qr-consulta']) {
     assert.equal(guard.checkConfigPopupAccess(ref, cajero).allowed, true, ref);
   }
 });

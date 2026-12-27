@@ -166,6 +166,7 @@
     </div>
 
     <script src="../js/api_base.js?v=20261003a"></script>
+    <script src="../js/autorizacion_seccion.js?v=20261227a"></script>
     <script src="../js/folio_settings.js?v=20261003a"></script>
 </body>
 </html>

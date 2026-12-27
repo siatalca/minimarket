@@ -16,6 +16,8 @@ Archivos incluidos:
 - server/shift_close_core.js
 - server/rate_limiter.js
 - server/user_status.js
+- server/permisos_cajero.js
+- server/venta_lineas.js
 - server/package.json
 - server/package-lock.json
 - server/.env.example

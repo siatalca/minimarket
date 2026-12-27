@@ -350,6 +350,7 @@
     </div>
 
     <script src="../js/api_base.js?v=20261003a"></script>
+    <script src="../js/autorizacion_seccion.js?v=20261227a"></script>
     <script src="../js/dte_client.js?v=20261003a"></script>
     <script src="../js/dte_setup.js?v=20260222e"></script>
 </body>

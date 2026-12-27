@@ -22,6 +22,9 @@ const {
 } = require('./session_reservation_policy');
 const { closeShiftCore } = require('./shift_close_core');
 const { isUserActive } = require('./user_status');
+// Permisos de cajero por ruta y pase de autorizacion temporal (M-066).
+const { CABECERA_AUTORIZACION, SIN_PERMISO, permisosDeSeccion, createPermisosCajero } = require('./permisos_cajero');
+const { unirLineas, subtotalGranelValido, granelConPrecioCambiado } = require('./venta_lineas');
 const { openShiftWindowSql } = require('./shift_window');
 const {
   applyInventoryDelta, recordInventoryMovement, parseStrictQuantity, roundQty,
@@ -45,7 +48,7 @@ const corsOrigins = config.corsOrigin === '*'
 const corsOptions = {
   origin: corsOrigins,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization'],
+  allowedHeaders: ['Content-Type', 'Authorization', CABECERA_AUTORIZACION],
 };
 
 app.use(cors(corsOptions));
@@ -560,6 +563,20 @@ async function requireAdministrator(req, res) {
   } catch (_) {
     const failure = 'No se pudo validar el permiso administrativo';
     res.status(500).json({ message: failure, error: failure });
+    return false;
+  }
+}
+
+async function requireAdminSia(req, res) {
+  try {
+    const allowed = await isAdminSiaUser(req.user?.sub);
+    if (!allowed) {
+      res.status(403).json({ message: 'Configuracion disponible solo para admin_sia' });
+      return false;
+    }
+    return true;
+  } catch (_) {
+    res.status(500).json({ message: 'No se pudo validar el permiso administrativo' });
     return false;
   }
 }
@@ -3973,6 +3990,30 @@ async function ensureOperationalTables() {
   }
 }
 
+// Usuario con todos sus permisos de cajero, leido en cada pedido que escribe.
+async function loadUserWithPermissions(userId) {
+  const safeUserId = toInt(userId);
+  if (!safeUserId) return null;
+  const permissionSelect = CASHIER_PERMISSION_FIELDS.map((field) => `p.\`${field}\``).join(', ');
+  const [rows] = await db.query(
+    `SELECT u.id, u.user, u.es_administrador, u.activo, ${permissionSelect}
+     FROM usuarios u
+     LEFT JOIN cajero_permisos p ON p.usuario_id = u.id
+     WHERE u.id = ?
+     LIMIT 1`,
+    [safeUserId]
+  );
+  return rows[0] || null;
+}
+
+const permisosCajero = createPermisosCajero({
+  jwt,
+  secret: config.jwtSecret,
+  loadUser: loadUserWithPermissions,
+  isAdminSiaUsername,
+  defaults: CASHIER_PERMISSION_DEFAULTS,
+});
+
 app.use(async (req, res, next) => {
   // En minusculas: "/API/..." tambien exige token (defensa doble junto a 'case sensitive routing').
   if (!req.path.toLowerCase().startsWith('/api/')) {
@@ -4001,13 +4042,15 @@ app.use(async (req, res, next) => {
 
   try {
     req.user = jwt.verify(token, config.jwtSecret);
-    return next();
   } catch (err) {
     if (err?.name === 'TokenExpiredError') {
       return res.status(401).json({ message: 'Token expirado', code: 'TOKEN_EXPIRED' });
     }
     return res.status(401).json({ message: 'Token invalido', code: 'TOKEN_INVALID' });
   }
+  // Permisos del cajero en cada ruta que escribe (permisos_cajero.js).
+  if (await permisosCajero.rechazarSinPermiso(req, res)) return undefined;
+  return next();
 });
 
 const schemaSyncOnlyMode = String(process.env.DB_SCHEMA_SYNC_ONLY || '').trim() === '1';
@@ -5953,6 +5996,7 @@ app.get('/api/service-email-settings', async (req, res) => {
 });
 
 app.put('/api/service-email-settings', async (req, res) => {
+  if (!(await requireAdminSia(req, res))) return;
   const enabled = normalizeBool(req.body?.enabled, false) ? 1 : 0;
   const smtpHost = typeof req.body?.smtp_host === 'string' ? req.body.smtp_host.trim().slice(0, 120) : null;
   const smtpPort = clampInt(req.body?.smtp_port, 1, 65535, 587);
@@ -5997,6 +6041,7 @@ app.put('/api/service-email-settings', async (req, res) => {
 });
 
 app.post('/api/service-email-settings/test', async (req, res) => {
+  if (!(await requireAdminSia(req, res))) return;
   try {
     const row = await getServiceEmailSettings();
     if (!row) {
@@ -12028,6 +12073,7 @@ app.get('/api/export/salidas.xlsx', async (req, res) => {
 });
 
 app.get('/api/database/export', async (req, res) => {
+  if (!(await requireAdministrator(req, res))) return;
   try {
     const dump = await buildDatabaseSqlDump();
     const stamp = new Date().toISOString().replace(/[-:]/g, '').slice(0, 15);
@@ -12043,6 +12089,7 @@ app.get('/api/database/export', async (req, res) => {
 });
 
 app.get('/api/database/verify', async (req, res) => {
+  if (!(await requireAdministrator(req, res))) return;
   try {
     const snapshot = await getDatabaseVerifySnapshot();
     return res.json(snapshot);
@@ -12053,6 +12100,7 @@ app.get('/api/database/verify', async (req, res) => {
 });
 
 app.get('/api/database/maintenance-file', async (req, res) => {
+  if (!(await requireAdministrator(req, res))) return;
   try {
     const report = await buildMaintenanceReport({ requestedBy: req.user?.sub || null });
     const stamp = new Date().toISOString().replace(/[-:]/g, '').slice(0, 15);
@@ -12067,6 +12115,7 @@ app.get('/api/database/maintenance-file', async (req, res) => {
 });
 
 app.get('/api/database/maintenance-preview', async (req, res) => {
+  if (!(await requireAdministrator(req, res))) return;
   try {
     const report = await buildMaintenanceReport({ requestedBy: req.user?.sub || null });
     return res.json({
@@ -12081,6 +12130,7 @@ app.get('/api/database/maintenance-preview', async (req, res) => {
 });
 
 app.post('/api/database/send-diagnostics', async (req, res) => {
+  if (!(await requireAdministrator(req, res))) return;
   try {
     const mailConfig = getMailTransportConfig();
     if (!mailConfig) {
@@ -12163,6 +12213,9 @@ app.post('/api/error-report', async (req, res) => {
 });
 
 app.post('/api/database/reset', async (req, res) => {
+  // Borra ventas y productos y ninguna pantalla lo usa: solo soporte (admin_sia) y activo.
+  if (!(await requireAdministrator(req, res))) return;
+  if (!(await requireAdminSia(req, res))) return;
   const confirmed = normalizeBool(req.body?.confirm, false);
   if (!confirmed) {
     return res.status(400).json({ success: false, message: 'Confirmacion requerida para reiniciar la base de datos' });
@@ -12213,6 +12266,7 @@ app.post('/api/database/reset', async (req, res) => {
 });
 
 app.post('/api/system/restart-backend', async (req, res) => {
+  if (!(await requireAdministrator(req, res))) return;
   try {
     const nodePath = process.execPath;
     const scriptPath = path.join(__dirname, 'server.js');
@@ -12541,15 +12595,7 @@ app.post('/api/auth/verify-admin', async (req, res) => {
     return res.status(400).json({ message: 'Debes ingresar usuario y contraseña.' });
   }
 
-  const sectionPermissionMap = {
-    configuration: ['configuracion_acceso'],
-    reports: ['reportes_ver'],
-    cut: ['corte_turno', 'corte_dia', 'corte_todos_turnos'],
-    product: ['productos_crear', 'productos_modificar', 'productos_eliminar', 'productos_reporte_ventas', 'productos_crear_promociones', 'productos_modificar_varios'],
-    inventory: ['inventario_agregar_mercancia', 'inventario_reportes_existencia', 'inventario_movimientos', 'inventario_ajustar'],
-    shopping: ['compras_crear_orden', 'compras_recibir_orden'],
-  };
-  const requiredPermissions = sectionPermissionMap[sectionId] || [];
+  const requiredPermissions = permisosDeSeccion(sectionId);
   const permissionSelect = requiredPermissions.length
     ? `, ${requiredPermissions.map((field) => `COALESCE(p.\`${field}\`, 0) AS \`${field}\``).join(', ')}`
     : '';
@@ -12655,6 +12701,10 @@ app.post('/api/auth/verify-admin', async (req, res) => {
       nombre: String(user.nombre || '').trim(),
       is_admin: isAdmin,
       section_authorized: isAdmin || hasSectionPermission,
+      // Pase corto para que el servidor reconozca la autorizacion en los pedidos de este cajero.
+      section_token: permisosCajero.emitirPase({
+        cajeroId: toInt(req.user?.sub), autorizadorId: toInt(user.id), sectionId,
+      }),
     });
   } catch (error) {
     console.error('Error verificando credenciales de administrador:', error);
@@ -13206,15 +13256,13 @@ app.post('/api/sales', async (req, res) => {
     const id = toInt(item.id_producto);
     const qty = toNumber(item.quantity);
     const unitPrice = toNumber(item.precio_venta);
-    const saleFormat = normalizeSaleFormatName(item.formato_venta || item.sale_format || item.formatoVenta || '');
-    const isBulk = saleFormat === 'granel';
     const lineSubtotalInput = toNumber(
       item.line_subtotal_clp ?? item.line_subtotal ?? item.subtotal_clp ?? item.subtotal
     );
     const lineSubtotal = lineSubtotalInput === null ? null : Math.max(0, toClpAmount(lineSubtotalInput, 0));
     const desc = typeof item.descripcion === 'string' ? item.descripcion.trim() : '';
     const isCommon = !id;
-    return { id, qty, unitPrice, lineSubtotal, isBulk, desc, isCommon };
+    return { id, qty, unitPrice, lineSubtotal, desc, isCommon };
   });
 
   if (items.some((item) => !Number.isFinite(item.qty) || item.qty <= 0)) {
@@ -13223,30 +13271,13 @@ app.post('/api/sales', async (req, res) => {
   if (items.some((item) => item.isCommon && (!Number.isFinite(item.unitPrice) || item.unitPrice <= 0 || !item.desc))) {
     return res.status(400).json({ error: 'Producto comun invalido' });
   }
+  if (items.some((item) => item.isCommon) && !req.tienePermiso('ventas_producto_comun')) {
+    return res.status(403).json({ ...SIN_PERMISO });
+  }
 
   // Unificamos líneas del mismo producto para que promociones por cantidad
   // (ej. 2x1) se apliquen aunque el frontend envíe duplicados separados.
-  const mergedItems = [];
-  const mergeIndexByProductId = new Map();
-  items.forEach((item) => {
-    const canMerge = !item.isCommon
-      && !item.isBulk
-      && Number(item.id || 0) > 0
-      && (!Number.isFinite(item.lineSubtotal) || Number(item.lineSubtotal || 0) <= 0);
-    if (!canMerge) {
-      mergedItems.push(item);
-      return;
-    }
-    const productId = Number(item.id || 0);
-    const existingIndex = mergeIndexByProductId.get(productId);
-    if (Number.isInteger(existingIndex) && existingIndex >= 0 && mergedItems[existingIndex]) {
-      mergedItems[existingIndex].qty += Number(item.qty || 0);
-      return;
-    }
-    mergeIndexByProductId.set(productId, mergedItems.length);
-    mergedItems.push({ ...item });
-  });
-  items = mergedItems;
+  items = unirLineas(items);
 
   const uniqueIds = [...new Set(items.filter((item) => !item.isCommon).map((item) => item.id))];
   let connection;
@@ -13272,7 +13303,11 @@ app.post('/api/sales', async (req, res) => {
     let comboPromotionMap = new Map();
     if (uniqueIds.length > 0) {
       const [rows] = await connection.query(
-        'SELECT id_producto, descripcion, precio_venta, utiliza_inventario, cantidad_actual FROM productos WHERE id_producto IN (?)',
+        `SELECT p.id_producto, p.descripcion, p.precio_venta, p.utiliza_inventario, p.cantidad_actual,
+                fv.descripcion AS formato_venta
+         FROM productos p
+         LEFT JOIN formato_venta fv ON fv.id_formato = p.id_formato
+         WHERE p.id_producto IN (?)`,
         [uniqueIds]
       );
 
@@ -13281,6 +13316,18 @@ app.post('/api/sales', async (req, res) => {
         return res.status(400).json({ error: 'Producto no encontrado' });
       }
       productMap = new Map(rows.map((row) => [row.id_producto, row]));
+
+      const changedPrices = granelConPrecioCambiado(
+        items, productMap, (row) => normalizeSaleFormatName(row.formato_venta) === 'granel'
+      );
+      if (changedPrices.length) {
+        await connection.rollback();
+        return res.status(409).json({
+          error: `Cambio el precio de ${changedPrices.map((p) => p.descripcion).join(', ')}. Quitalo del ticket y agregalo de nuevo.`,
+          code: 'PRECIO_CAMBIADO',
+          productos: changedPrices,
+        });
+      }
 
       const [promotionRows] = await connection.query(
         `SELECT ppi.product_id, pp.id AS promotion_id, pp.nombre AS promotion_name,
@@ -13335,9 +13382,7 @@ app.post('/api/sales', async (req, res) => {
 
     for (const item of items) {
       if (item.isCommon) {
-        const subtotalCommon = Number.isFinite(item.lineSubtotal)
-          ? item.lineSubtotal
-          : Math.max(0, toClpAmount(item.unitPrice * item.qty, 0));
+        const subtotalCommon = Math.max(0, toClpAmount(item.unitPrice * item.qty, 0));
         const commonUnitPrice = Math.max(0, toClpAmount(item.unitPrice, 0));
         total += subtotalCommon;
         resolvedItems.push({
@@ -13362,12 +13407,18 @@ app.post('/api/sales', async (req, res) => {
       let effectiveUnitPrice = basePrice;
       let promoLabel = null;
       const promoCandidates = singlePromotionRulesByProduct.get(item.id) || [];
-      const shouldUseProvidedBulkSubtotal = item.isBulk && Number.isFinite(item.lineSubtotal) && item.lineSubtotal > 0;
-      let subtotal = shouldUseProvidedBulkSubtotal
-        ? item.lineSubtotal
-        : Math.max(0, toClpAmount(basePrice * item.qty, 0));
+      // El formato sale de la base; el monto del granel solo vale si calza con cantidad x precio.
+      const bulkSubtotal = subtotalGranelValido({
+        esGranel: normalizeSaleFormatName(record.formato_venta) === 'granel',
+        cantidad: item.qty,
+        precio: Number(record.precio_venta || 0),
+        subtotal: item.lineSubtotal,
+      });
+      let subtotal = bulkSubtotal === null
+        ? Math.max(0, toClpAmount(basePrice * item.qty, 0))
+        : bulkSubtotal;
 
-      if (promoCandidates.length && !shouldUseProvidedBulkSubtotal) {
+      if (promoCandidates.length && bulkSubtotal === null) {
         const applicable = promoCandidates
           .filter((promo) => promo.minQty > 0 && item.qty >= promo.minQty && promo.discountPercent > 0)
           .sort((a, b) => b.discountPercent - a.discountPercent)[0];

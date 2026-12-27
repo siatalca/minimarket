@@ -1,5 +1,5 @@
 const API_URL = window.MinimarketApi.resolveApiBase();
-const FRONTEND_BUILD_VERSION = '20261227a';
+const FRONTEND_BUILD_VERSION = '20261227c';
 try {
     window.__MINIMARKET_BUILD = FRONTEND_BUILD_VERSION;
 } catch (_) {
@@ -7701,7 +7701,11 @@ async function finalizeSale(printReceipt = true) {
             }
         } else {
             const error = await response.json();
-            alert(`Error: ${error.error}`);
+            if (error.code === 'PRECIO_CAMBIADO' && Array.isArray(error.productos)) {
+                await actualizarPreciosGranel(error.productos);
+            } else {
+                alert(`Error: ${error.error}`);
+            }
         }
     } catch (error) {
         console.error("Error al finalizar la venta:", error);
@@ -7895,6 +7899,47 @@ function recalculateBulkPopupFromTotal() {
     gramsInput.value = Math.round(grams).toString();
 }
 
+// Linea del carrito al sumar granel a la que ya existe. Si el precio cambio, lo que ya estaba se cobra al precio
+// nuevo. Al sumar varios montos se acumula el redondeo a 1 g: la cantidad se recalcula desde el monto para que
+// calce con lo que cobra el servidor (subtotalGranelValido, server/venta_lineas.js).
+function sumarGranel({ cantidadActual, subtotalActual, precioActual, cantidad, monto, precio }) {
+    const precioCambio = cantidadActual > 0 && Math.round(precioActual) !== Math.round(precio);
+    const subtotal = (precioCambio ? Math.round(cantidadActual * precio) : subtotalActual) + monto;
+    let total = Number((cantidadActual + cantidad).toFixed(3));
+    if (Math.abs(subtotal - (total * precio)) > (precio * 0.0005) + 1) {
+        total = Number((subtotal / precio).toFixed(3));
+    }
+    return { cantidad: total, subtotal, precioCambio };
+}
+
+// El servidor no cobra un granel cuyo precio cambio con la venta armada (codigo PRECIO_CAMBIADO): se pone el
+// precio nuevo en el ticket y se vuelve a cobrar con el total a la vista.
+async function actualizarPreciosGranel(productos) {
+    const cambios = [];
+    productos.forEach((producto) => {
+        const item = cart.find((row) => Number(row.id_producto) === Number(producto.id_producto));
+        const precio = Number(producto.precio_venta);
+        if (!item) return;
+        if (!(precio > 0)) {
+            cambios.push(`${producto.descripcion || item.descripcion}: quedó sin precio. Quítalo del ticket o pide que corrijan el precio.`);
+            return;
+        }
+        cambios.push(`${producto.descripcion || item.descripcion}: de ${formatSalesTicketMoney(item.precio_venta)} a ${formatSalesTicketMoney(precio)} el kilo.`);
+        item.precio_venta = precio;
+        item.line_subtotal = roundClpAmount(precio * Number(item.quantity || 0));
+    });
+    clearPaymentWarning();
+    resetPaymentInputs();
+    updateCartUI();
+    if (typeof cerrarPopUp === 'function') cerrarPopUp('miPopUp');
+    const message = `Cambió el precio de un producto a granel y la venta no se cobró.\n${cambios.join('\n')}\nNuevo total: ${formatSalesTicketMoney(getCartTotalAmount())}. Revisa y cobra de nuevo.`;
+    if (typeof window.appAlert === 'function') {
+        await window.appAlert(message, 'warning', { title: 'Precio actualizado', okText: 'Entendido' });
+    } else {
+        alert(message);
+    }
+}
+
 async function confirmBulkProductToCart() {
     const context = bulkProductPopupContext;
     if (!context?.product) {
@@ -7937,21 +7982,35 @@ async function confirmBulkProductToCart() {
     const useInventory = Number(context.product.utiliza_inventario || 0) === 1;
     const currentStock = Number(context.product.cantidad_actual || 0);
     const existingProduct = cart.find((item) => Number(item.id_producto) === productId);
-    const nextQty = (Number(existingProduct?.quantity || 0) || 0) + quantityKg;
+    // Sin descuentos de combo: solo el monto propio de la linea sirve para recalcular la cantidad.
+    const existingSubtotal = Number(existingProduct?.line_subtotal) > 0
+        ? Number(existingProduct.line_subtotal)
+        : roundClpAmount(Number(existingProduct?.precio_venta || 0) * Number(existingProduct?.quantity || 0));
+    const nextLine = sumarGranel({
+        cantidadActual: Number(existingProduct?.quantity || 0) || 0,
+        subtotalActual: existingSubtotal,
+        precioActual: Number(existingProduct?.precio_venta || 0),
+        cantidad: quantityKg,
+        monto: addedSubtotal,
+        precio: pricePerKg,
+    });
 
     if (useInventory && (!Number.isFinite(currentStock) || currentStock <= 0)) {
         alert('Este producto no tiene stock o existencia disponible.');
         return;
     }
-    if (useInventory && (nextQty - currentStock) > 0.000001) {
+    if (useInventory && (nextLine.cantidad - currentStock) > 0.000001) {
         alert(`No puedes agregar más. Stock disponible: ${formatKgQuantity(currentStock)}.`);
         return;
     }
 
     if (existingProduct) {
-        const currentSubtotal = getCartItemSubtotalAmount(existingProduct);
-        existingProduct.quantity = Number((Number(existingProduct.quantity || 0) + quantityKg).toFixed(3));
-        existingProduct.line_subtotal = currentSubtotal + addedSubtotal;
+        if (nextLine.precioCambio) {
+            alert(`El precio de ${existingProduct.descripcion} cambió de ${formatSalesTicketMoney(existingProduct.precio_venta)} a ${formatSalesTicketMoney(pricePerKg)} el kilo. Todo el producto queda al precio nuevo.`);
+        }
+        existingProduct.precio_venta = pricePerKg;
+        existingProduct.quantity = nextLine.cantidad;
+        existingProduct.line_subtotal = nextLine.subtotal;
         selectedCartIndex = cart.indexOf(existingProduct);
     } else {
         cart.push({

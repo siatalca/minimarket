@@ -39,7 +39,7 @@
                     <img src="https://cdn-icons-gif.flaticon.com/11188/11188712.gif" alt="">
                     <span>Cajeros</span>
                 </li>
-                <li class="panel-item" onclick="open_w('base-datos')">
+                <li class="panel-item" data-admin-only="1" onclick="open_w('base-datos')">
                     <img src="https://cdn-icons-gif.flaticon.com/9872/9872469.gif" alt="">
                     <span>Base&nbsp;de<br>datos</span>
                 </li>
