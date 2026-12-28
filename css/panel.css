@@ -4247,3 +4247,128 @@ body.dark #sales .sales-pending-empty {
     white-space: nowrap;
     font-weight: 700;
 }
+
+/* ---------- Producto nuevo (M-070): aviso flotante, campo por corregir y código que cambia ---------- */
+.product-add-notice {
+    position: fixed;
+    top: 8px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 2147483002;
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    width: min(560px, calc(100vw - 16px));
+    padding: 10px 8px 10px 14px;
+    border-radius: 10px;
+    border: 2px solid #ffffff;
+    color: #ffffff;
+    box-shadow: 0 10px 30px rgba(2, 6, 23, 0.35);
+    box-sizing: border-box;
+}
+
+.product-add-notice.is-ok {
+    background: #166534;
+}
+
+.product-add-notice.is-error {
+    background: #b91c1c;
+}
+
+.product-add-notice-body {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: 0.95rem;
+    line-height: 1.35;
+    text-align: left;
+    overflow-wrap: anywhere;
+}
+
+.product-add-notice-body strong {
+    font-size: 1.15rem;
+    text-align: left;
+}
+
+/* Al enfocar un campo, que no quede debajo del aviso. */
+#products-panel #add input,
+#products-panel #add select {
+    scroll-margin-top: 130px;
+}
+
+.product-add-notice-close {
+    flex: 0 0 auto;
+    width: 40px;
+    height: 40px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: #ffffff;
+    font-size: 1.6rem;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.product-add-notice-close:hover,
+.product-add-notice-close:focus-visible {
+    background: rgba(255, 255, 255, 0.2);
+}
+
+#products-panel #add .form-row [aria-invalid="true"],
+#products-panel #add .form-row [aria-invalid="true"]:focus {
+    /* !important: el estilo común de los campos (#product input) también lo usa. */
+    border-color: #dc2626 !important;
+    box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.35) !important;
+}
+
+.product-code-change {
+    flex: 1 1 100%;
+    padding: 10px 12px;
+    border: 2px solid #b45309;
+    border-radius: 9px;
+    background: #fffbeb;
+    color: #78350f;
+    font-size: 0.95rem;
+    font-weight: 600;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+    box-sizing: border-box;
+}
+
+.product-code-change.hidden {
+    display: none;
+}
+
+.product-code-change-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 8px;
+}
+
+.product-code-change-actions button {
+    min-height: 40px;
+    margin: 0;
+    padding: 0 14px;
+    border: 1px solid #b45309;
+    border-radius: 8px;
+    background: #ffffff;
+    color: #78350f;
+    font-size: 0.95rem;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+#product-code-change-accept {
+    background: #b45309;
+    color: #ffffff;
+}
+
+#products-panel #product-add-save-btn:disabled {
+    opacity: 0.7;
+    cursor: wait;
+}

@@ -164,7 +164,9 @@
             const method = requestMethod(input, options);
             return fetchWithRetry(originalFetch, input, options, { isOnline }).catch((error) => {
                 const aborted = isAbortError(error) || Boolean(options && options.signal && options.signal.aborted);
-                if (!aborted && isNetworkError(error, { online: isOnline() }) && shouldNotify()) {
+                // mmSinAviso: quien llama muestra su propio aviso (p. ej. cuando no se sabe si quedó guardado).
+                const sinAviso = Boolean(options && options.mmSinAviso);
+                if (!aborted && !sinAviso && isNetworkError(error, { online: isOnline() }) && shouldNotify()) {
                     try {
                         showNetworkNotice(win, isRetryableMethod(method) ? READ_OFFLINE_MESSAGE : WRITE_OFFLINE_MESSAGE);
                     } catch (_) {}

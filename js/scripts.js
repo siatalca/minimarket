@@ -1,5 +1,5 @@
 const API_URL = window.MinimarketApi.resolveApiBase();
-const FRONTEND_BUILD_VERSION = '20261227d';
+const FRONTEND_BUILD_VERSION = '20261227f';
 try {
     window.__MINIMARKET_BUILD = FRONTEND_BUILD_VERSION;
 } catch (_) {
@@ -684,8 +684,10 @@ function setupAuthFetchInterceptor() {
         const isLoginRoute = typeof url === 'string' && url.includes('/api/login');
         const alreadyRetried = Boolean(init && init.__authRetried);
 
+        // mmSinAviso: quien llama muestra su propio aviso y conserva lo escrito (producto nuevo, M-070).
+        const sinAviso = Boolean(init && init.mmSinAviso);
         const response = await originalFetch(input, init);
-        if (isApiRequest && !isLoginRoute) {
+        if (isApiRequest && !isLoginRoute && !sinAviso) {
             notifyAccesoSiaSinCaja(response);
         }
         if (!isApiRequest || isRefreshRoute || isLoginRoute || response.status !== 401 || alreadyRetried) {
@@ -694,7 +696,7 @@ function setupAuthFetchInterceptor() {
 
         const newAccessToken = await refreshAccessTokenIfNeeded();
         if (!newAccessToken) {
-            redirectIfAccesoSiaExpired();
+            if (!sinAviso) redirectIfAccesoSiaExpired();
             return response;
         }
 
@@ -12881,13 +12883,28 @@ async function syncProfitConfigFromServer() {
     }
 }
 
+let productAddDefaultProfit = '';
+function isProductAddPricingEdited() {
+    const cost = document.getElementById('product-costo')?.value || '';
+    const profit = document.getElementById('product-ganancia')?.value || '';
+    const price = document.getElementById('product-price')?.value || '';
+    if (profit !== productAddDefaultProfit && (profit || cost)) return true;
+    return Boolean(price) && Number(price) !== calculateSalePriceFromCost(cost, profit);
+}
+
 function applyDefaultProfitToProductForms() {
     const defaultProfit = getConfiguredDefaultProfitPercent();
     const addProfitInput = document.getElementById('product-ganancia');
     const editProfitInput = document.getElementById('product-edit-profit');
-    if (addProfitInput) addProfitInput.value = String(defaultProfit);
+    // Si la cajera ya escribió la ganancia o el precio, se conservan (volver a «Nuevo», pase vencido).
+    if (!isProductAddPricingEdited()) {
+        if (addProfitInput) {
+            addProfitInput.value = String(defaultProfit);
+            productAddDefaultProfit = addProfitInput.value;
+        }
+        updateSalePriceByMargin('product-costo', 'product-ganancia', 'product-price');
+    }
     if (editProfitInput && !selectedProductForModify) editProfitInput.value = String(defaultProfit);
-    updateSalePriceByMargin('product-costo', 'product-ganancia', 'product-price');
     if (!selectedProductForModify) {
         updateSalePriceByMargin('product-edit-cost', 'product-edit-profit', 'product-edit-price');
     }
@@ -13126,13 +13143,18 @@ async function loadDepartmentOptions(targetId, selectedName = '') {
             headers: withAuthHeaders(),
         });
         const rows = await response.json().catch(() => []);
+        // En «Nuevo» se conserva el departamento ya elegido, también si la lista no se pudo recargar.
+        const chosen = targetId === 'product-department-add' ? normalizeText(select.value) : '';
+        if (chosen && (!response.ok || !Array.isArray(rows))) return;
+        const wanted = normalizeText(selectedName) || chosen;
         const list = Array.isArray(rows) ? rows : [];
         select.innerHTML = list.map((row) => {
             const name = normalizeText(row.nombre || row.departamento || '');
-            const selected = normalizeText(selectedName) === name ? ' selected' : '';
+            const selected = wanted === name ? ' selected' : '';
             return `<option value="${escapeHtml(name)}"${selected}>${escapeHtml(name)}</option>`;
         }).join('');
     } catch (_) {
+        if (targetId === 'product-department-add' && select.value) return;
         select.innerHTML = '';
     }
 }
@@ -13140,13 +13162,16 @@ async function loadDepartmentOptions(targetId, selectedName = '') {
 async function loadProductSupplierOptions() {
     const targets = ['product-supplier', 'product-supplier-edit'];
     let rows = [];
+    let failed = false;
     try {
         const response = await fetch(API_URL + 'api/service-suppliers', {
             headers: withAuthHeaders(),
         });
         rows = await response.json().catch(() => []);
-        if (!response.ok || !Array.isArray(rows)) rows = [];
+        failed = !response.ok || !Array.isArray(rows);
+        if (failed) rows = [];
     } catch (_) {
+        failed = true;
         rows = [];
     }
 
@@ -13154,6 +13179,7 @@ async function loadProductSupplierOptions() {
         const select = document.getElementById(id);
         if (!select) return;
         const previous = String(select.value || '');
+        if (failed && previous) return; // no se pierde el proveedor ya elegido
         const html = ['<option value="">Sin proveedor</option>'];
         rows.forEach((row) => {
             const supplierId = Number(row.id || 0);
@@ -13764,23 +13790,23 @@ function fillDeleteInfo(product) {
     `;
 }
 
-function setAddProductFeedback(message, type = 'error') {
-    const box = document.getElementById('product-add-feedback');
-    if (!box) return;
-    const text = String(message || '').trim();
-    if (!text) {
-        box.textContent = '';
-        box.classList.add('hidden');
-        box.classList.remove('feedback-error', 'feedback-ok');
-        return;
-    }
-    box.textContent = text;
-    box.classList.remove('hidden');
-    box.classList.remove('feedback-error', 'feedback-ok');
-    box.classList.add(type === 'ok' ? 'feedback-ok' : 'feedback-error');
-}
+// Estado del ingreso de un producto nuevo (M-070). La lógica y los avisos están en js/producto_nuevo.js.
+const productAddState = {
+    saving: false,          // candado: cubre la consulta previa del código y el guardado
+    savingCode: '',         // código que se está guardando
+    saveCount: 0,           // cambia con cada guardado: una consulta del Enter más vieja se ignora
+    lookupCode: '',         // código que se está consultando por un Enter
+    settledCode: '',        // código ya normalizado o aceptado: no se vuelve a normalizar ni a preguntar
+    unconfirmed: new Map(), // código -> envíos de los que no se supo si quedaron guardados (hasta comprobarlo)
+    codeChange: null,       // { raw, final, origin } mientras se pregunta por un código que cambia
+};
 
 function clearProductAddForm() {
+    window.MinimarketProductoNuevo?.quitarAviso(document);
+    hideProductCodeChange();
+    clearProductAddInvalidMarks();
+    productAddState.settledCode = '';
+    productAddDefaultProfit = String(getConfiguredDefaultProfitPercent());
     document.getElementById('product-code').value = '';
     document.getElementById('product-name').value = '';
     document.getElementById('radio-unidad').checked = true;
@@ -13796,7 +13822,6 @@ function clearProductAddForm() {
     const taxExempt = document.getElementById('product-tax-exempt');
     if (taxExempt) taxExempt.checked = false;
     syncAddInventoryFieldsState();
-    setAddProductFeedback('');
     const codeInput = document.getElementById('product-code');
     if (codeInput) {
         setTimeout(() => {
@@ -13965,83 +13990,323 @@ async function redirectToModifyForExistingProduct(code) {
     }
 }
 
-async function handleExistingProductCodeOnAdd(redirectPrompt = true) {
+// Código final del formulario «Nuevo». `ask` es true si al normalizarlo se pierden letras, guiones u otros.
+// Quitar el prefijo del lector solo pasa sin preguntar con el Enter; al guardar (`askPrefix`) también se pregunta.
+function resolveProductAddCode({ askPrefix = false } = {}) {
+    const raw = normalizeText(document.getElementById('product-code')?.value || '');
+    if (raw && raw === productAddState.settledCode) return { raw, final: raw, ask: false };
+    const final = normalizeText(normalizeBarcodeByScannerSettings(raw)) || raw;
+    const prefix = askPrefix ? '' : scannerRuntimeSettings.scanner_prefix_to_strip;
+    const ask = Boolean(window.MinimarketProductoNuevo?.codigoCambia(raw, final, prefix));
+    return { raw, final, ask };
+}
+
+function settleProductAddCode(code) {
     const codeInput = document.getElementById('product-code');
-    const rawCode = normalizeText(codeInput?.value || '');
-    const code = normalizeBarcodeByScannerSettings(rawCode) || rawCode;
-    if (!code) return false;
     if (codeInput && codeInput.value !== code) codeInput.value = code;
+    productAddState.settledCode = code;
+}
 
+function focusProductAddField(field) {
+    if (!field) return;
     try {
-        const response = await fetch(API_URL + `api/productos/code/${encodeURIComponent(code)}`, {
-            headers: withAuthHeaders(),
-        });
-        const data = await response.json().catch(() => ({}));
-        if (!response.ok || !data?.found) return false;
-
-        const product = data?.product || null;
-        const inventoryEnabled = Number(product?.utiliza_inventario || 0) === 1;
-        const existingProductName = normalizeText(product?.descripcion || '');
-        const msg = window.MinimarketProductNameUi?.buildExistingProductMessage
-            ? window.MinimarketProductNameUi.buildExistingProductMessage(code, existingProductName)
-            : `El código ${code} ya está registrado${existingProductName ? ` como "${existingProductName}"` : ''}.`;
-        setAddProductFeedback('');
-
-        if (inventoryEnabled) {
-            if (!redirectPrompt) {
-                if (typeof window.appAlert === 'function') {
-                    await window.appAlert(
-                        `${msg} Este producto usa inventario. Para aumentar stock, ve a Inventario.`,
-                        'warning',
-                        { title: 'Producto existente', okText: 'Entendido' }
-                    );
-                } else {
-                    alert(`${msg} Este producto usa inventario. Para aumentar stock, ve a Inventario.`);
-                }
-                return true;
-            }
-
-            let goInventory = false;
-            if (typeof window.appConfirm === 'function') {
-                goInventory = await window.appConfirm(
-                    `${msg} Este producto tiene inventario activo. ¿Quieres ir a Inventario para aumentar stock?`,
-                    'warning',
-                    { title: 'Producto existente', okText: 'Ir a Inventario', cancelText: 'Cerrar' }
-                );
-            } else {
-                goInventory = confirm(`${msg}\n\nEste producto tiene inventario activo.\n¿Quieres ir a Inventario para aumentar stock?`);
-            }
-            if (goInventory) {
-                await redirectToInventoryForExistingProduct(code);
-            }
-            return true;
-        }
-
-        let goModify = false;
-        if (typeof window.appConfirm === 'function') {
-            goModify = await window.appConfirm(
-                `${msg} Este producto no tiene inventario activo. Si quiere habilitar inventario debe modificar el producto en la pestaña Modificar. ¿Quieres ir a Modificar producto?`,
-                'info',
-                { title: 'Producto existente', okText: 'Ir a Modificar', cancelText: 'Cancelar' }
-            );
-        } else {
-            goModify = confirm(`${msg}\n\nEste producto no tiene inventario activo.\nSi quiere habilitar inventario debe modificar el producto en la pestaña Modificar.\n¿Quieres ir a Modificar producto?`);
-        }
-        if (goModify) {
-            await redirectToModifyForExistingProduct(code);
-        }
-        return true;
+        field.scrollIntoView?.({ block: 'center' });
+        field.focus({ preventScroll: true });
+        if (String(field.tagName || '').toLowerCase() === 'input') field.select?.();
     } catch (_) {
-        return false;
     }
 }
 
-async function addProduct() {
-    if (await handleExistingProductCodeOnAdd(true)) {
+function hideProductCodeChange() {
+    productAddState.codeChange = null;
+    document.getElementById('product-code-change')?.classList.add('hidden');
+}
+
+// Pregunta junto al campo antes de cambiar el código. El foco queda en el campo, con lo escrito
+// seleccionado: el Enter del lector no acepta nada y un nuevo escaneo lo reemplaza.
+function showProductCodeChange(raw, final, origin) {
+    const box = document.getElementById('product-code-change');
+    if (!box) return;
+    productAddState.codeChange = { raw, final, origin };
+    document.getElementById('product-code-change-text').textContent =
+        `Escribiste ${raw}. Quedará como ${final} y con ese código se vende.`;
+    document.getElementById('product-code-change-accept').textContent =
+        origin === 'save' ? `Usar ${final} y guardar` : `Usar ${final}`;
+    box.classList.remove('hidden');
+    focusProductAddField(document.getElementById('product-code'));
+}
+
+async function acceptProductCodeChange() {
+    const change = productAddState.codeChange;
+    if (!change) return;
+    hideProductCodeChange();
+    // Si el campo ya tiene otra cosa, la aceptación no vale.
+    if (resolveProductAddCode().raw !== change.raw) return;
+    settleProductAddCode(change.final);
+    if (change.origin === 'save') {
+        await addProduct();
         return;
     }
+    if (await handleExistingProductCodeOnAdd(true)) return;
+    focusProductAddField(document.getElementById('product-name'));
+}
 
-    const payload = {
+function correctProductCodeChange() {
+    hideProductCodeChange();
+    window.MinimarketProductoNuevo?.quitarAviso(document);
+    focusProductAddField(document.getElementById('product-code'));
+}
+
+function setupProductAddForm() {
+    const section = document.getElementById('add');
+    const ui = window.MinimarketProductoNuevo;
+    if (!section || !ui) return;
+    const onEdit = (event) => {
+        const field = event.target;
+        ui.alEscribir(document);
+        if (field?.getAttribute?.('aria-invalid') && normalizeText(field.value)) field.removeAttribute('aria-invalid');
+        // El precio y la ganancia se calculan solos al escribir el costo.
+        if (field?.id === 'product-costo' && document.getElementById('product-price')?.value) {
+            document.getElementById('product-price').removeAttribute('aria-invalid');
+        }
+        if (field?.id === 'product-code' && event.type === 'input') {
+            productAddState.settledCode = '';
+            hideProductCodeChange();
+        }
+    };
+    section.addEventListener('input', onEdit);
+    section.addEventListener('change', onEdit);
+    document.getElementById('product-code-change-accept')?.addEventListener('click', acceptProductCodeChange);
+    document.getElementById('product-code-change-correct')?.addEventListener('click', correctProductCodeChange);
+    const isScannerEnter = ui.crearFiltroEnterLector();
+    document.getElementById('product-code-change')?.addEventListener('keydown', (event) => {
+        if (!isScannerEnter(event)) return;
+        event.preventDefault();
+        event.stopPropagation();
+    });
+}
+
+async function handleExistingProductCodeOnAdd(redirectPrompt = true) {
+    const { raw, final: code, ask } = resolveProductAddCode();
+    if (!code) return false;
+    if (ask) {
+        showProductCodeChange(raw, code, 'enter');
+        return true;
+    }
+    settleProductAddCode(code);
+    if (productAddState.saving && productAddState.savingCode === code) return true;
+    if (productAddState.lookupCode === code) return true;
+
+    const saveCount = productAddState.saveCount;
+    productAddState.lookupCode = code;
+    try {
+        // Con límite: si la red queda colgada, se sigue al campo siguiente. Mantiene los avisos comunes de red y sesión.
+        const found = await lookupProductByCode(code, window.MinimarketProductoNuevo.LIMITE_ENTER_MS, { mmSinAviso: false });
+        productAddState.lookupCode = '';
+        // Respuesta vieja: mientras tanto se guardó o se cambió el código.
+        if (saveCount !== productAddState.saveCount || resolveProductAddCode().final !== code) return true;
+        if (found.state !== 'found') return false;
+        await showExistingProductDialog(code, found.product, redirectPrompt);
+        return true;
+    } catch (_) {
+        return false;
+    } finally {
+        if (productAddState.lookupCode === code) productAddState.lookupCode = '';
+    }
+}
+
+// Devuelve true si la cajera eligió ir a Inventario o a Modificar; `onLeave` corre apenas lo elige.
+async function showExistingProductDialog(code, product, redirectPrompt = true, onLeave = () => {}) {
+    const inventoryEnabled = Number(product?.utiliza_inventario || 0) === 1;
+    const existingProductName = normalizeText(product?.descripcion || '');
+    const msg = window.MinimarketProductNameUi?.buildExistingProductMessage
+        ? window.MinimarketProductNameUi.buildExistingProductMessage(code, existingProductName)
+        : `El código ${code} ya está registrado${existingProductName ? ` como "${existingProductName}"` : ''}.`;
+
+    if (inventoryEnabled) {
+        if (!redirectPrompt) {
+            if (typeof window.appAlert === 'function') {
+                await window.appAlert(
+                    `${msg} Este producto usa inventario. Para aumentar stock, ve a Inventario.`,
+                    'warning',
+                    { title: 'Producto existente', okText: 'Entendido' }
+                );
+            } else {
+                alert(`${msg} Este producto usa inventario. Para aumentar stock, ve a Inventario.`);
+            }
+            return false;
+        }
+
+        let goInventory = false;
+        if (typeof window.appConfirm === 'function') {
+            goInventory = await window.appConfirm(
+                `${msg} Este producto tiene inventario activo. ¿Quieres ir a Inventario para aumentar stock?`,
+                'warning',
+                { title: 'Producto existente', okText: 'Ir a Inventario', cancelText: 'Cerrar' }
+            );
+        } else {
+            goInventory = confirm(`${msg}\n\nEste producto tiene inventario activo.\n¿Quieres ir a Inventario para aumentar stock?`);
+        }
+        if (goInventory) {
+            onLeave();
+            await redirectToInventoryForExistingProduct(code);
+        }
+        return goInventory;
+    }
+
+    let goModify = false;
+    if (typeof window.appConfirm === 'function') {
+        goModify = await window.appConfirm(
+            `${msg} Este producto no tiene inventario activo. Si quiere habilitar inventario debe modificar el producto en la pestaña Modificar. ¿Quieres ir a Modificar producto?`,
+            'info',
+            { title: 'Producto existente', okText: 'Ir a Modificar', cancelText: 'Cancelar' }
+        );
+    } else {
+        goModify = confirm(`${msg}\n\nEste producto no tiene inventario activo.\nSi quiere habilitar inventario debe modificar el producto en la pestaña Modificar.\n¿Quieres ir a Modificar producto?`);
+    }
+    if (goModify) {
+        onLeave();
+        await redirectToModifyForExistingProduct(code);
+    }
+    return goModify;
+}
+
+const PRODUCT_ADD_NUMBER_FIELDS = [
+    ['product-costo', 'costo'], ['product-ganancia', 'ganancia'], ['product-price', 'precio de venta'],
+    ['product-quantity', 'cantidad'], ['product-quantity-min', 'mínima'], ['product-quantity-max', 'máxima'],
+];
+
+function clearProductAddInvalidMarks() {
+    ['product-code', 'product-name', 'product-department-add', ...PRODUCT_ADD_NUMBER_FIELDS.map(([id]) => id)].forEach((id) => {
+        document.getElementById(id)?.removeAttribute('aria-invalid');
+    });
+}
+
+// Marca los datos que faltan o no son un número válido. Devuelve el motivo, o '' si todo está bien.
+function markProductAddProblems(payload) {
+    clearProductAddInvalidMarks();
+    const notNumbers = PRODUCT_ADD_NUMBER_FIELDS
+        .map(([id, nombre]) => ({ id, nombre }))
+        .filter(({ id }) => document.getElementById(id)?.validity?.badInput);
+    const missing = window.MinimarketProductoNuevo.camposFaltantes(payload)
+        .filter(({ id }) => !notNumbers.some((field) => field.id === id));
+    // Sin maxlength: el navegador cortaría en silencio un código escaneado largo.
+    const { codigo: maxCode, descripcion: maxName } = window.MinimarketProductoNuevo.LARGO_MAXIMO;
+    const tooLong = [
+        { id: 'product-code', nombre: 'El código', largo: resolveProductAddCode().final.length, max: maxCode },
+        { id: 'product-name', nombre: 'La descripción', largo: payload.descripcion.length, max: maxName },
+    ].filter(({ largo, max }) => largo > max);
+    const problems = [...missing, ...notNumbers, ...tooLong];
+    if (!problems.length) return '';
+    problems.forEach(({ id }) => document.getElementById(id)?.setAttribute('aria-invalid', 'true'));
+    const order = ['product-code', 'product-name', 'product-costo', 'product-ganancia', 'product-price', 'product-department-add'];
+    const position = (id) => (order.includes(id) ? order.indexOf(id) : order.length);
+    const first = problems.slice().sort((a, b) => position(a.id) - position(b.id))[0];
+    focusProductAddField(document.getElementById(first.id));
+    const names = (list) => list.map(({ nombre }) => nombre).join(', ');
+    return [
+        missing.length ? `Falta: ${names(missing)}.` : '',
+        notNumbers.length ? `No es un número válido: ${names(notNumbers)}.` : '',
+        ...tooLong.map(({ nombre, largo, max }) => `${nombre} tiene ${largo} caracteres y el máximo es ${max}.`),
+    ].filter(Boolean).join(' ');
+}
+
+function setProductAddSaving(saving, code = '') {
+    productAddState.saving = saving;
+    productAddState.savingCode = saving ? code : '';
+    if (saving) productAddState.saveCount += 1;
+    const button = document.getElementById('product-add-save-btn');
+    if (!button) return;
+    button.disabled = saving;
+    button.textContent = saving ? 'Guardando…' : 'Guardar';
+}
+
+function isProductAddVisible() {
+    const section = document.getElementById('add');
+    return Boolean(section && !section.classList.contains('hidden') && section.offsetParent !== null);
+}
+
+async function lookupProductByCode(code, limitMs, options = {}) {
+    try {
+        const result = await window.MinimarketProductoNuevo.pedirConLimite(
+            (url, init) => fetch(url, init),
+            API_URL + `api/productos/code/${encodeURIComponent(code)}`,
+            { ...options, headers: withAuthHeaders() },
+            limitMs
+        );
+        if (result.ok && result.data?.found === true && result.data.product) return { state: 'found', product: result.data.product };
+        if (result.ok && result.data?.found === false) return { state: 'missing' };
+        return { state: 'error', status: result.status, data: result.data };
+    } catch (_) {
+        return { state: 'offline' };
+    }
+}
+
+// Consulta el código, envía el producto una sola vez y dice qué pasó. Un corte durante el envío no se
+// reintenta: se comprueba si el código quedó guardado (regla de M-063).
+async function sendNewProduct(payload) {
+    const ui = window.MinimarketProductoNuevo;
+    const code = payload.codigo_barras;
+    const body = JSON.stringify(payload);
+
+    // Envíos anteriores de este código de los que no se supo si quedaron guardados.
+    const previous = productAddState.unconfirmed.get(code) || [];
+    const resent = previous.includes(body);
+    const saved = (extra = {}) => {
+        productAddState.unconfirmed.delete(code);
+        return { tipo: 'guardado', ...extra };
+    };
+    // El código existe: es este envío, el anterior o un producto ajeno.
+    const existing = (product, isCurrent) => {
+        if (isCurrent && ui.coincide(product, payload)) return saved({ comprobado: true });
+        if (previous.some((sentBody) => ui.coincide(product, JSON.parse(sentBody)))) return { tipo: 'guardado_antes', producto: product };
+        productAddState.unconfirmed.delete(code);
+        return { tipo: 'repetido', producto: product };
+    };
+
+    const before = await lookupProductByCode(code, ui.LIMITE_GUARDAR_MS);
+    if (before.state === 'found') return existing(before.product, resent);
+    // Este envío no quedó. Si hay uno anterior y no se pudo ver el código, no se afirma nada y se recuerda.
+    const notSaved = (result) => (previous.length && before.state !== 'missing'
+        ? { tipo: 'desconocido', motivo: result, corregido: !resent }
+        : result);
+    if (before.state === 'offline') return notSaved({ tipo: 'sin_conexion' });
+    if (before.state === 'error' && (before.status === 401 || before.data?.code === 'AUTORIZACION_VENCIDA')) {
+        return notSaved({ tipo: 'rechazado', status: before.status, data: before.data });
+    }
+
+    let response = null;
+    try {
+        response = await ui.pedirConLimite((url, init) => fetch(url, init), API_URL + 'api/productos', {
+            method: 'POST',
+            headers: withAuthHeaders({ 'Content-Type': 'application/json' }),
+            body,
+        }, ui.LIMITE_GUARDAR_MS);
+    } catch (_) {
+        response = null;
+    }
+
+    const outcome = ui.clasificarRespuesta(response);
+    if (outcome === 'guardado') return saved();
+    if (outcome === 'rechazado' && response.status !== 409) {
+        return notSaved({ tipo: 'rechazado', status: response.status, data: response.data });
+    }
+    const after = await lookupProductByCode(code, ui.LIMITE_COMPROBAR_MS);
+    if (after.state === 'found') {
+        // 409: si la conexión se corta, el navegador puede repetir por su cuenta el envío: el primero queda
+        // guardado y el segundo choca con él. Es el nuestro si antes no existía y los datos coinciden.
+        const isCurrent = before.state === 'missing' || resent || (!previous.length && outcome !== 'rechazado');
+        return existing(after.product, isCurrent);
+    }
+    if (outcome === 'error' && after.state === 'missing') {
+        return { tipo: 'rechazado', status: response.status, data: response.data };
+    }
+    productAddState.unconfirmed.set(code, resent ? previous : [...previous, body]);
+    return { tipo: 'desconocido', motivo: response ? { status: response.status, data: response.data } : null };
+}
+
+function readProductAddPayload() {
+    return {
         codigo_barras: normalizeText(document.getElementById('product-code').value),
         descripcion: normalizeText(document.getElementById('product-name').value),
         formato_venta: document.querySelector('input[name="formato_venta"]:checked')?.value || 'unidad',
@@ -14056,37 +14321,78 @@ async function addProduct() {
         supplier_id: toPositiveIntOrNull(document.getElementById('product-supplier')?.value),
         exento_iva: document.getElementById('product-tax-exempt')?.checked ? 1 : 0,
     };
+}
 
-    if (!payload.codigo_barras || !payload.descripcion || payload.costo === null || payload.ganancia === null || payload.precio_venta === null || !payload.departamento) {
-        setAddProductFeedback('Completa los campos obligatorios: código, descripción, costo, ganancia, precio de venta y departamento.', 'error');
+async function addProduct() {
+    const ui = window.MinimarketProductoNuevo;
+    if (!ui || productAddState.saving) return;
+    ui.quitarAviso(document);
+    hideProductCodeChange();
+
+    const payload = readProductAddPayload();
+    const { raw, final, ask } = resolveProductAddCode({ askPrefix: true });
+    // Si hay un envío anterior sin comprobar, no se dice «NO se guardó»: solo que esto no se envió.
+    const pending = productAddState.unconfirmed.has(final);
+    const pendingNote = pending ? ' El envío anterior de este código pudo quedar guardado.' : '';
+    const problem = markProductAddProblems(payload);
+    if (problem) {
+        ui.mostrarAviso(document, {
+            tipo: 'error', titulo: pending ? 'Esto no se envió' : 'NO se guardó',
+            nombre: payload.descripcion, codigo: payload.codigo_barras, detalle: problem + pendingNote,
+        });
         return;
     }
-    setAddProductFeedback('');
-
-    try {
-        const response = await fetch(API_URL + 'api/productos', {
-            method: 'POST',
-            headers: withAuthHeaders({
-                'Content-Type': 'application/json',
-            }),
-            body: JSON.stringify(payload),
+    if (ask) {
+        ui.mostrarAviso(document, {
+            tipo: 'error', titulo: pending ? 'Esto no se ha enviado' : 'NO se guardó todavía', nombre: payload.descripcion, codigo: raw,
+            detalle: `El código quedará como ${final}. Acéptalo o corrígelo junto al campo del código.${pendingNote}`,
         });
-        const data = await response.json().catch(() => ({}));
-        if (!response.ok) {
-            if (response.status === 409 && String(data.code || '') === 'PRODUCT_CODE_EXISTS') {
-                await handleExistingProductCodeOnAdd(true);
-                return;
-            }
-            setAddProductFeedback(data.message || data.error || 'No se pudo guardar el producto.', 'error');
-            return;
-        }
-        clearProductAddForm();
-        setAddProductFeedback('Producto guardado correctamente.', 'ok');
-        invalidatePromotionProductsCache({ refreshIfVisible: true });
-        await loadCatalogTable();
+        showProductCodeChange(raw, final, 'save');
+        return;
+    }
+    settleProductAddCode(final);
+    payload.codigo_barras = final;
+
+    // Foto del formulario: si cambia mientras se guarda, la respuesta no borra lo que se escribió después.
+    const sent = JSON.stringify(readProductAddPayload());
+    let result = { tipo: 'desconocido' };
+    setProductAddSaving(true, final);
+    try {
+        result = await sendNewProduct(payload);
     } catch (error) {
         console.error('Error addProduct:', error);
-        setAddProductFeedback('No se pudo guardar el producto.', 'error');
+    } finally {
+        setProductAddSaving(false);
+    }
+    await finishProductAdd(result, payload, sent);
+}
+
+// Se llama con el candado ya suelto: un diálogo abierto nunca deja el botón tomado.
+async function finishProductAdd(result, payload, sent) {
+    const ui = window.MinimarketProductoNuevo;
+    const current = readProductAddPayload();
+    const changed = JSON.stringify(current) !== sent;
+    const empty = !current.codigo_barras && !current.descripcion && current.costo === null;
+    const notice = ui.describirResultado(result, payload, { cambio: changed, vacio: empty });
+
+    if (result.tipo === 'guardado') {
+        if (!changed) clearProductAddForm();
+        ui.mostrarAviso(document, notice, { tardio: changed && !empty });
+        invalidatePromotionProductsCache({ refreshIfVisible: true });
+        loadCatalogTable().catch(() => {});
+        return;
+    }
+
+    ui.mostrarAviso(document, notice);
+    if (changed || !isProductAddVisible()) return;
+    if (result.producto) {
+        const left = await showExistingProductDialog(payload.codigo_barras, result.producto, true, () => ui.quitarAviso(document));
+        if (!left && isProductAddVisible()) focusProductAddField(document.getElementById('product-code'));
+        return;
+    }
+    // Al desactivar el botón se pierde el foco: vuelve a él para reintentar con Enter.
+    if (!document.activeElement || document.activeElement === document.body) {
+        document.getElementById('product-add-save-btn')?.focus({ preventScroll: true });
     }
 }
 
@@ -16103,6 +16409,8 @@ function setupAddProductCodeGuard() {
             const currentControl = resolveFlowControlFromTarget(event.target, flow);
             if (!currentControl) return;
             event.preventDefault();
+            // Una tecla mantenida no guarda dos veces ni salta campos.
+            if (event.repeat) return;
 
             if (currentControl.id === 'product-add-save-btn') {
                 currentControl.click();
@@ -16112,6 +16420,9 @@ function setupAddProductCodeGuard() {
             if (currentControl.id === 'product-code') {
                 const alreadyHandled = await handleExistingProductCodeOnAdd(true);
                 if (alreadyHandled) return;
+                // Con red lenta la cajera pudo seguir a otro campo: no se le quita el foco.
+                const active = document.activeElement;
+                if (active && active !== document.body && active !== currentControl) return;
             }
 
             focusNextFlowControl(flow, currentControl);
@@ -16325,6 +16636,7 @@ document.addEventListener('DOMContentLoaded', () => {
     setupSalesBarcodeSuggestionPanel();
     setupProductSearchAutocomplete();
     setupAddProductCodeGuard();
+    setupProductAddForm();
     setupInventoryEnterFlowNavigation();
     setupDepartmentNameUppercase();
     setupPromotionSelectorUI();

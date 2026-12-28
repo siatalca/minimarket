@@ -2,8 +2,9 @@
 <script src="./js/ticket_print_method.js?v=20261003b"></script>
 <script src="./js/html_escape.js?v=20261112a"></script>
 <script src="./js/camera_barcode_scanner.js?v=20261116b"></script>
-<script src="./js/network_retry.js?v=20261216a"></script>
-<script src="./js/scripts.js?v=20261227d"></script>
+<script src="./js/network_retry.js?v=20261227f"></script>
+<script src="./js/producto_nuevo.js?v=20261227f"></script>
+<script src="./js/scripts.js?v=20261227f"></script>
 <script src="./js/config_admin_guard.js?v=20261227a"></script>
 <script src="./js/functions.js?v=20261227a"></script>
 <script src="./js/carrito_cliente.js?v=20261118c"></script>

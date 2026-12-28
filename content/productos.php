@@ -1,4 +1,4 @@
-<link rel="stylesheet" href="./css/panel.css?v=20261205a">
+<link rel="stylesheet" href="./css/panel.css?v=20261227f">
 
 <div id="products-panel" class="panel">
     <h1>Productos</h1>
@@ -18,7 +18,14 @@
         <div class="promo-layout">
             <div class="promo-column">
                 <h4 class="panel-upcoming-title" style="margin-bottom:8px;">Datos del producto</h4>
-                <div class="form-row camera-scan-row"><label for="product-code">C&oacute;digo de barras</label><div class="camera-scan-field"><input type="text" id="product-code" placeholder="C&oacute;digo de barras"><button class="btn camera-scan-btn" type="button" data-camera-scan-target="product-code" style="display:none;">Escanear c&aacute;mara</button></div></div>
+                <div class="form-row camera-scan-row"><label for="product-code">C&oacute;digo de barras</label><div class="camera-scan-field"><input type="text" id="product-code" placeholder="C&oacute;digo de barras"><button class="btn camera-scan-btn" type="button" data-camera-scan-target="product-code" style="display:none;">Escanear c&aacute;mara</button>
+                    <div id="product-code-change" class="product-code-change hidden" role="alert">
+                        <span id="product-code-change-text"></span>
+                        <div class="product-code-change-actions">
+                            <button type="button" id="product-code-change-accept">Usar</button>
+                            <button type="button" id="product-code-change-correct">Corregir</button>
+                        </div>
+                    </div></div></div>
                 <div class="form-row"><label for="product-name">Descripci&oacute;n</label><input type="text" id="product-name" placeholder="Descripci&oacute;n"></div>
                 <div class="form-row">
                     <label>Se vende</label>
@@ -28,10 +35,10 @@
                         <label><input type="radio" name="formato_venta" id="radio-pack" value="pack"> Pack</label>
                     </div>
                 </div>
-                <div class="form-row"><label>Costo</label><input type="number" id="product-costo" placeholder="Costo"></div>
-                <div class="form-row"><label>Ganancia (%)</label><input type="number" id="product-ganancia" placeholder="Ganancia %"></div>
-                <div class="form-row"><label>Precio venta</label><input type="number" id="product-price" placeholder="Precio venta"></div>
-                <div class="form-row"><label>Departamento</label><select id="product-department-add"></select></div>
+                <div class="form-row"><label for="product-costo">Costo</label><input type="number" id="product-costo" placeholder="Costo"></div>
+                <div class="form-row"><label for="product-ganancia">Ganancia (%)</label><input type="number" id="product-ganancia" placeholder="Ganancia %"></div>
+                <div class="form-row"><label for="product-price">Precio venta</label><input type="number" id="product-price" placeholder="Precio venta"></div>
+                <div class="form-row"><label for="product-department-add">Departamento</label><select id="product-department-add"></select></div>
                 <div class="form-row"><label>Proveedor asignado</label><select id="product-supplier"><option value="">Sin proveedor</option></select></div>
                 <div class="form-row"><label><input type="checkbox" id="product-tax-exempt"> Exento de IVA</label></div>
             </div>
@@ -48,7 +55,6 @@
             <button class="btn" type="button" onclick="clearProductAddForm()">Limpiar</button>
             <button class="btn" type="button" onclick="cancelProductOperation('add')">Cancelar</button>
         </div>
-        <div id="product-add-feedback" class="product-status-box hidden"></div>
     </section>
 
     <section id="modify" class="hidden product-section">

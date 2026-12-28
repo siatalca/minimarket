@@ -13018,6 +13018,47 @@ app.post('/api/login', async (req, res) => {
   }
 });
 
+// Mensaje de error para el registro: los textos entre comillas pueden ser valores del producto, SQL
+// o usuario y host, y se ocultan. Quedan los nombres de columna, clave y tabla.
+function ocultarValoresDeError(value) {
+  const text = (typeof value === 'string' ? value : '').replace(/\s+/g, ' ').trim();
+  const soloNombres = [
+    /^(?:Data too long|Data truncated|Out of range value) for column '[A-Za-z_]\w*' at row \d+$/,
+    /^Unknown column '[A-Za-z_][\w.]*' in '[A-Za-z ]+'$/,
+    /^Column '[A-Za-z_]\w*' cannot be null$/,
+    /^Field '[A-Za-z_]\w*' doesn't have a default value$/,
+    /^Table '[\w.$-]+' doesn't exist$/,
+    /^Cannot (?:read|set) properties of (?:undefined|null) \((?:reading|setting) '\w+'\)$/,
+  ];
+  if (soloNombres.some((pattern) => pattern.test(text))) return text;
+  const tail = (text.match(/ for (?:column|key) '[A-Za-z_][\w.$]*'(?: at row \d+)?$/) || [''])[0];
+  const head = text.slice(0, text.length - tail.length)
+    // De la primera comilla a la ultima: el valor puede traer comillas. El apostrofo de "Can't" no abre.
+    .replace(/(?<!\w)['"].*['"]/, '[oculto]')
+    .replace(/(?<!\w)['"].*$/, '[oculto]')
+    .replace(/\b(connect|getaddrinfo|read|write) (E[A-Z_]+) \S+/g, '$1 $2 [oculto]')
+    .replace(/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/g, '[oculto]');
+  return (head + tail).slice(0, 500);
+}
+
+// Una linea para diagnosticar un 500. Nunca el objeto completo: mysql2 trae `sql` con los valores.
+function describirErrorParaRegistro(error) {
+  const code = typeof error?.code === 'string' && /^\w{1,64}$/.test(error.code) ? error.code : 'N/D';
+  const errno = Number.isInteger(error?.errno) ? error.errno : 'N/D';
+  const sqlState = typeof error?.sqlState === 'string' && /^\w{5}$/.test(error.sqlState) ? error.sqlState : 'N/D';
+  const message = typeof error?.message === 'string' ? error.message : '';
+  let stack = typeof error?.stack === 'string' ? error.stack : '';
+  // El stack empieza con el mensaje original: se quita y quedan solo las ubicaciones.
+  const messageStart = message ? stack.indexOf(message) : -1;
+  if (messageStart >= 0) stack = stack.slice(messageStart + message.length);
+  const frames = stack.split('\n')
+    .map((line) => line.trim())
+    .filter((line) => /^at .+:\d+:\d+\)?$/.test(line))
+    .slice(0, 10);
+  const detail = ocultarValoresDeError(message) || `sin mensaje (${error === null ? 'null' : typeof error})`;
+  return `code=${code} errno=${errno} sqlState=${sqlState} mensaje=${detail} stack=${frames.join(' | ') || 'N/D'}`;
+}
+
 // Ingresar producto
 app.post('/api/productos', async (req, res) => {
   const {
@@ -13132,6 +13173,7 @@ app.post('/api/productos', async (req, res) => {
         message: 'El codigo de barras ya esta registrado',
       });
     }
+    console.error(`Error en POST /api/productos: ${describirErrorParaRegistro(error)}`);
     res.status(500).json({ message: 'Error interno del servidor' });
   }
 });
