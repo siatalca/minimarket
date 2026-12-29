@@ -1,5 +1,5 @@
 const API_URL = window.MinimarketApi.resolveApiBase();
-const FRONTEND_BUILD_VERSION = '20261227f';
+const FRONTEND_BUILD_VERSION = '20261229a';
 try {
     window.__MINIMARKET_BUILD = FRONTEND_BUILD_VERSION;
 } catch (_) {
@@ -429,6 +429,11 @@ let salesComboPromotionRules = [];
 let salesPromotionRulesLoadPromise = null;
 let salesPromotionRulesLastSyncAt = 0;
 const SALES_PROMOTION_RULES_TTL_MS = 60 * 1000;
+const SALES_PROMOTION_CHECK_TIMEOUT_MS = 4000;
+let displayedCartTotal = 0; // ultimo total que updateCartUI puso en pantalla
+let salesPromotionRulesReadCount = 0;
+let salesPromotionRulesAppliedRead = 0;
+let cancelChargeCheck = null; // lo llama cerrarPopUp si se cancela el cobro mientras se revisa el total
 let salesAddToCartInFlight = false;
 let salesHistoryRowsCache = [];
 let salesHistorySelectedSaleId = 0;
@@ -5112,16 +5117,21 @@ async function loadSalesPromotionRules(options = {}) {
         return salesPromotionRulesLoadPromise;
     }
 
+    salesPromotionRulesReadCount += 1;
+    const readNumber = salesPromotionRulesReadCount;
     salesPromotionRulesLoadPromise = (async () => {
         try {
             const response = await fetch(API_URL + 'api/promociones', {
                 headers: withAuthHeaders(),
             });
             if (response.ok) {
-                const rows = await response.json().catch(() => []);
-                const promotions = Array.isArray(rows) ? rows : [];
-                salesPromotionRulesByProduct = buildSalesSinglePromotionRuleMap(promotions);
-                salesComboPromotionRules = buildSalesComboPromotionRules(promotions);
+                const promotions = await response.json();
+                // Una respuesta cortada no borra las promociones, y una lectura vieja no pisa a una mas nueva.
+                if (Array.isArray(promotions) && readNumber > salesPromotionRulesAppliedRead) {
+                    salesPromotionRulesAppliedRead = readNumber;
+                    salesPromotionRulesByProduct = buildSalesSinglePromotionRuleMap(promotions);
+                    salesComboPromotionRules = buildSalesComboPromotionRules(promotions);
+                }
             }
         } catch (_) {
             // Silencioso: mantenemos cache actual.
@@ -5133,6 +5143,61 @@ async function loadSalesPromotionRules(options = {}) {
     })();
 
     return salesPromotionRulesLoadPromise;
+}
+
+// Relee las promociones (cada minuto y al volver a la ventana). Con la ventana de cobro abierta no cambia lo que
+// se esta cobrando: de eso se encarga la revision de finalizeSale.
+async function refreshSalesPromotions() {
+    if (!document.getElementById('finalize-sale-btn') || isSinCajaRestrictedSession()) return;
+    await loadSalesPromotionRules({ forceReload: true });
+    const paymentPopup = document.getElementById('miPopUp');
+    const isCharging = isFinalizingSale || Boolean(paymentPopup && !paymentPopup.classList.contains('hidden'));
+    if (!isCharging && getCartTotalAmount() !== displayedCartTotal) updateCartUI();
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    window.addEventListener('focus', refreshSalesPromotions);
+    setInterval(refreshSalesPromotions, SALES_PROMOTION_RULES_TTL_MS);
+});
+
+// Antes de cobrar: relee las promociones y, si el total ya no es el que se ve, no cobra y lo avisa.
+// Sin respuesta a tiempo se cobra con lo ultimo leido, para no detener la caja. Si mientras tanto se cierra la
+// ventana de cobro (Escape), no se cobra.
+async function confirmTotalBeforeCharge() {
+    const shown = displayedCartTotal;
+    let cancelled = false;
+    await Promise.race([
+        loadSalesPromotionRules({ forceReload: true }),
+        new Promise((resolve) => setTimeout(resolve, SALES_PROMOTION_CHECK_TIMEOUT_MS)),
+        new Promise((resolve) => {
+            cancelChargeCheck = () => {
+                cancelled = true;
+                resolve();
+            };
+        }),
+    ]);
+    cancelChargeCheck = null;
+    if (cancelled) return false;
+    const current = getCartTotalAmount();
+    if (current === shown) return true;
+    await showSaleNotCharged(
+        `Cambió el total y la venta no se cobró.\nTotal anterior: ${formatSalesTicketMoney(shown)}. Nuevo total: ${formatSalesTicketMoney(current)}. Revisa y cobra de nuevo.`,
+        'Total actualizado'
+    );
+    return false;
+}
+
+// Deja el ticket al dia, cierra la ventana de cobro y avisa por que no se cobro.
+async function showSaleNotCharged(message, title) {
+    clearPaymentWarning();
+    resetPaymentInputs();
+    updateCartUI();
+    if (typeof cerrarPopUp === 'function') cerrarPopUp('miPopUp');
+    if (typeof window.appAlert === 'function') {
+        await window.appAlert(message, 'warning', { title, okText: 'Entendido' });
+    } else {
+        alert(message);
+    }
 }
 
 function invalidateSalesPromotionRulesCache() {
@@ -7126,6 +7191,7 @@ function updateCartUI() {
 
     // Actualizar el total
     const totalAmount = Number(pricingSnapshot.totalSubtotal || 0);
+    displayedCartTotal = totalAmount;
     const totalSavingsAmount = Number(pricingSnapshot.totalSavings || 0);
     const totalSavingsEl = document.getElementById('total-savings');
 
@@ -7607,6 +7673,18 @@ async function finalizeSale(printReceipt = true) {
     if (finalizeNoReceiptBtn) finalizeNoReceiptBtn.disabled = true;
     isFinalizingSale = true;
 
+    let totalConfirmed = false;
+    try {
+        totalConfirmed = await confirmTotalBeforeCharge();
+    } finally {
+        if (!totalConfirmed) {
+            isFinalizingSale = false;
+            if (finalizeBtn) finalizeBtn.disabled = false;
+            if (finalizeNoReceiptBtn) finalizeNoReceiptBtn.disabled = false;
+        }
+    }
+    if (!totalConfirmed) return;
+
     const num_ticket = document.getElementById('nticket');
     const cajero = localStorage.getItem('id_user');
     const caja = localStorage.getItem('n_caja') || localStorage.getItem('caja');
@@ -7948,16 +8026,8 @@ async function actualizarPreciosGranel(productos) {
         item.precio_venta = precio;
         item.line_subtotal = roundClpAmount(precio * Number(item.quantity || 0));
     });
-    clearPaymentWarning();
-    resetPaymentInputs();
-    updateCartUI();
-    if (typeof cerrarPopUp === 'function') cerrarPopUp('miPopUp');
     const message = `Cambió el precio de un producto a granel y la venta no se cobró.\n${cambios.join('\n')}\nNuevo total: ${formatSalesTicketMoney(getCartTotalAmount())}. Revisa y cobra de nuevo.`;
-    if (typeof window.appAlert === 'function') {
-        await window.appAlert(message, 'warning', { title: 'Precio actualizado', okText: 'Entendido' });
-    } else {
-        alert(message);
-    }
+    await showSaleNotCharged(message, 'Precio actualizado');
 }
 
 async function confirmBulkProductToCart() {
@@ -12684,6 +12754,11 @@ function cerrarPopUp(popUp) {
     //console.log("cerrar popup");
   clearPaymentWarning();
   document.getElementById(popUp).classList.add("hidden");
+  if (popUp === 'miPopUp') {
+    if (cancelChargeCheck) cancelChargeCheck();
+    // Promociones releidas con el cobro abierto: el total se pone al dia al cerrar.
+    if (getCartTotalAmount() !== displayedCartTotal) updateCartUI();
+  }
   focusBarcodeInputForNextScan();
 }
 

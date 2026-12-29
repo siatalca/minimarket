@@ -296,7 +296,7 @@
     <script src="./js/ticket_print_method.js?v=20261003b"></script>
     <script src="./js/html_escape.js?v=20261112a"></script>
     <script src="./js/network_retry.js?v=20261227f"></script>
-    <script src="./js/scripts.js?v=20261227f"></script>
+    <script src="./js/scripts.js?v=20261229a"></script>
 
 </body>
 

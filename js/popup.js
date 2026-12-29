@@ -272,7 +272,9 @@ document.addEventListener("DOMContentLoaded", () => {
             return;
         }
 
-        const totalAmount = getCartTotalAmount();
+        // Se valida contra el total que se ve: si las promociones cambiaron con el cobro abierto, el boton sigue
+        // activo y finalizeSale avisa.
+        const totalAmount = displayedCartTotal;
         const metodoPago = getSelectedPaymentMethod();
         const paymentCheck = validatePaymentCoverage(totalAmount, metodoPago);
         const requiresAmount = metodoPago === "efectivo" || metodoPago === "mixto";

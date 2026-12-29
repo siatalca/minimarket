@@ -440,7 +440,7 @@ function cajaFalsa({ cart, producto, monto }) {
   const avisos = [];
   const campos = { 'bulk-product-grams': { value: '' }, 'bulk-product-total': { value: String(monto || '') } };
   const nada = () => {};
-  const fns = funcionesDePantalla(['roundClpAmount', 'formatSalesTicketMoney', 'sumarGranel', 'actualizarPreciosGranel', 'confirmBulkProductToCart'], {
+  const fns = funcionesDePantalla(['roundClpAmount', 'formatSalesTicketMoney', 'sumarGranel', 'showSaleNotCharged', 'actualizarPreciosGranel', 'confirmBulkProductToCart'], {
     cart, window: {}, bulkProductPopupContext: { product: producto }, bulkProductLastEditedField: 'total', selectedCartIndex: -1,
     document: { getElementById: (id) => campos[id] },
     parseWeightInputToGrams: Number, parseMoneyInputValue: Number, formatKgQuantity: String,
