@@ -12,8 +12,8 @@
     <script src="../js/functions.js?v=20261112b"></script>
     <script src="../js/api_base.js?v=20261003a"></script>
     <script src="../js/ticket_print_method.js?v=20261003b"></script>
-    <script src="../js/network_retry.js?v=20261227f"></script>
-    <script src="../js/scripts.js?v=20261229a"></script>
+    <script src="../js/network_retry.js?v=20261229b"></script>
+    <script src="../js/scripts.js?v=20261229b"></script>
 
 </head>
 

@@ -10,7 +10,7 @@ const NOMBRES = ['roundClpAmount', 'roundPromotionalUnitToNearestTen', 'normaliz
   'resolveProductSaleFormat', 'isBulkSaleProduct', 'parseSinglePromotionPattern', 'formatPromotionNumberInputValue', 'formatSalesTicketMoney',
   'buildSalesSinglePromotionRuleMap', 'buildSalesComboPromotionRules', 'resolveCartItemSinglePromotionRule', 'calculateSinglePromotionLinePricing',
   'getCartPricingSnapshot', 'getCartTotalAmount', 'loadSalesPromotionRules', 'refreshSalesPromotions', 'confirmTotalBeforeCharge',
-  'showSaleNotCharged', 'finalizeSale', 'cerrarPopUp', 'validatePaymentCoverage'];
+  'showSaleNotCharged', 'showSaleNotice', 'finalizeSale', 'cerrarPopUp', 'validatePaymentCoverage'];
 const popupSource = fs.readFileSync(path.join(__dirname, '..', 'js', 'popup.js'), 'utf8').replace(/\r\n/g, '\n');
 const refrescarBotones = popupSource.match(/^    function refreshFinalizeButtonState\(\) \{[\s\S]*?^    \}/m)[0];
 const COMBO = { id: 1, nombre: 'Combo', promo_type: 'combo', combo_price: 7500, is_active: 1, productos: [{ product_id: 9 }, { product_id: 7 }] };
@@ -37,7 +37,7 @@ function caja({ sinCaja = false } = {}) {
   const globales = {
     estado, fetch: fetchFalso, API_URL: '/', withAuthHeaders: (h) => h || {}, document: { getElementById: (id) => elementos[id] || null },
     window: { appAlert: async (m) => { estado.avisos.push(m); } }, alert: (m) => estado.avisos.push(m), console: { error() {}, log() {} },
-    localStorage: { getItem: () => '1' }, isSinCajaRestrictedSession: () => sinCaja, hasUserPermission: () => true,
+    takeSaleKey: () => ({ key: 'k', alreadySent: false }), clearSaleKey() {}, localStorage: { getItem: () => '1' }, isSinCajaRestrictedSession: () => sinCaja, hasUserPermission: () => true,
     ensureShiftStartedOnLoad: async () => {}, getSelectedPaymentMethod: () => estado.metodo, parseMoneyInputValue: Number, finalizeButtons: [boton], getStoredTicketCounter: () => 1,
     buildPaymentAllocation: (total) => ({ monto_efectivo: 0, monto_tarjeta: total }),
     calculateSaleChangeAmount: () => 0,

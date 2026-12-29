@@ -165,7 +165,8 @@
             return fetchWithRetry(originalFetch, input, options, { isOnline }).catch((error) => {
                 const aborted = isAbortError(error) || Boolean(options && options.signal && options.signal.aborted);
                 // mmSinAviso: quien llama muestra su propio aviso (p. ej. cuando no se sabe si quedó guardado).
-                const sinAviso = Boolean(options && options.mmSinAviso);
+                // mmSinAvisoRed: igual, pero scripts.js mantiene los avisos de sesión vencida (cobro, M-071).
+                const sinAviso = Boolean(options && (options.mmSinAviso || options.mmSinAvisoRed));
                 if (!aborted && !sinAviso && isNetworkError(error, { online: isOnline() }) && shouldNotify()) {
                     try {
                         showNetworkNotice(win, isRetryableMethod(method) ? READ_OFFLINE_MESSAGE : WRITE_OFFLINE_MESSAGE);

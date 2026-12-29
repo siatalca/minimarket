@@ -56,6 +56,10 @@ const { isUserActive } = require('./user_status');
 // Permisos de cajero por ruta y pase de autorizacion temporal (M-066).
 const { CABECERA_AUTORIZACION, SIN_PERMISO, permisosDeSeccion, createPermisosCajero } = require('./permisos_cajero');
 const { unirLineas, subtotalGranelValido, granelConPrecioCambiado, aplicarCombos } = require('./venta_lineas');
+const {
+  TABLA_VENTA_CLAVES_SQL, normalizarClaveVenta, huellaProductos, reservarClaveVenta, guardarVentaDeClave,
+  buscarVentaPorClave, respuestaVentaRepetida,
+} = require('./venta_clave');
 const { openShiftWindowSql } = require('./shift_window');
 const {
   applyInventoryDelta, computeCancellationRestock, recordInventoryMovement, parseStrictQuantity, roundQty,
@@ -3996,6 +4000,8 @@ async function ensureOperationalTables() {
   if (!schemaCreateOnlyMode) {
     await backfillSalePaymentAllocations(db);
   }
+
+  await db.query(TABLA_VENTA_CLAVES_SQL);
 
   await db.query(`
     CREATE TABLE IF NOT EXISTS ticket_counter_state (
@@ -15241,10 +15247,21 @@ app.post('/api/sales', async (req, res) => {
   // (ej. 2x1) se apliquen aunque el frontend envíe duplicados separados.
   items = unirLineas(items);
 
+  // Mismo cobro enviado mas de una vez (M-071): se responde con la venta ya registrada, sin guardar otra.
+  const claveVenta = normalizarClaveVenta(req.body?.clave_venta);
+  const huella = huellaProductos(items);
+  const responderRepetida = (row) => {
+    const { status, body } = respuestaVentaRepetida(row, { huella, cajeroId, cajaId });
+    return res.status(status).json(body);
+  };
+
   const uniqueIds = [...new Set(items.filter((item) => !item.isCommon).map((item) => item.id))];
   let connection;
 
   try {
+    const yaRegistrada = claveVenta ? await buscarVentaPorClave(db, claveVenta) : null;
+    if (yaRegistrada) return responderRepetida(yaRegistrada);
+
     const [turnRows] = await db.query(
       `SELECT id_corte, estado, hora_apertura
        FROM corte_caja
@@ -15267,6 +15284,13 @@ app.post('/api/sales', async (req, res) => {
 
     connection = await db.getConnection();
     await connection.beginTransaction();
+
+    const reserva = claveVenta ? await reservarClaveVenta(connection, claveVenta, huella) : 'sin_clave';
+    if (reserva === 'repetida') {
+      await connection.rollback();
+      // Con la misma conexion: pedir otra sin soltar esta puede agotar el pool si llegan muchos envios a la vez.
+      return responderRepetida(await buscarVentaPorClave(connection, claveVenta));
+    }
 
     let productMap = new Map();
     let singlePromotionRulesByProduct = new Map();
@@ -15498,6 +15522,7 @@ app.post('/api/sales', async (req, res) => {
     );
 
     const ventaId = result.insertId;
+    if (reserva === 'nueva') await guardarVentaDeClave(connection, claveVenta, ventaId);
     await insertSalePaymentAllocations(connection, ventaId, paymentSplit.allocations);
 
     for (const item of resolvedItems) {

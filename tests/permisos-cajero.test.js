@@ -113,7 +113,7 @@ function usuario(id, user, { admin = 0, activo = 1, si = [] } = {}) {
 }
 
 function baseFalsa() {
-  const state = { users: new Map(), log: [], promos: [] };
+  const state = { users: new Map(), log: [], promos: [], claves: new Map(), sinTablaClaves: false };
   const productos = {
     7: { id_producto: 7, descripcion: 'Bebida', precio_venta: '900.00', utiliza_inventario: 1, cantidad_actual: 50, formato_venta: 'unidad' },
     8: { id_producto: 8, descripcion: 'Pan', precio_venta: '2200.00', utiliza_inventario: 1, cantidad_actual: 50, formato_venta: 'kilo' },
@@ -136,6 +136,19 @@ function baseFalsa() {
         discount_percent: p.discount_percent, combo_price: p.combo_price,
         ...(/COUNT\(\*\).* AS product_count/.test(text) ? { product_count: p.productos.length } : {}),
       })))];
+    }
+    if (/venta_claves/.test(text) && !/^CREATE/.test(text)) {
+      if (state.sinTablaClaves) throw Object.assign(new Error('no existe'), { code: 'ER_NO_SUCH_TABLE' });
+      if (/^INSERT/.test(text)) {
+        if (state.claves.has(params[0])) throw Object.assign(new Error('repetida'), { code: 'ER_DUP_ENTRY' });
+        state.claves.set(params[0], { huella: params[1], folio_ticket: '1', numero_ticket: 1, usuario_id: 4, caja_id: 1, metodo_pago: 'efectivo', total: '900.00' });
+        return [{ affectedRows: 1 }];
+      }
+      if (/^UPDATE/.test(text)) { state.claves.get(params[1]).id_venta = params[0]; return [{ affectedRows: 1 }]; }
+      const fila = state.claves.get(params[0]);
+      // clavesOcultas: el otro envio aun no confirma cuando se consulta por primera vez.
+      if (state.clavesOcultas > 0) { state.clavesOcultas -= 1; return [[]]; }
+      return [fila ? [{ ...fila }] : []];
     }
     if (/^(INSERT|UPDATE|DELETE|TRUNCATE|SET)/i.test(text)) return [{ affectedRows: 1, insertId: 501 }];
     return [[]];
@@ -299,6 +312,40 @@ for (const [nombre, dir] of Object.entries(BACKENDS)) {
       assert.equal(sinSesion.body.section_token, null, 'sin sesion no hay pase');
     });
 
+    await t.test('ventas: el mismo cobro enviado varias veces se registra una sola vez (M-071)', async () => {
+      const K = '11111111-2222-4333-8444-555555555555';
+      const cobrar = async (clave_venta, quantity = 1) => {
+        const res = await call('POST', '/api/sales', {
+          as: 4, body: { numero_ticket: 1, cajero: 4, numero_caja: 1, metodo_pago: 'efectivo', monto_efectivo: 9999, clave_venta, producto: [{ id_producto: 7, quantity }] },
+        });
+        const cuenta = (re) => db.state.log.filter((q) => re.test(q.text)).length;
+        return { ...res, ventas: cuenta(/^INSERT INTO ventas /), stock: cuenta(/^UPDATE productos SET cantidad_actual/) };
+      };
+      const primera = await cobrar(K);
+      assert.deepEqual([primera.status, primera.ventas, primera.stock, primera.body.repetida], [200, 1, 1, undefined]);
+      const otra = await cobrar(K);
+      assert.deepEqual([otra.status, otra.ventas, otra.stock, otra.body.repetida, otra.body.mismos_productos, otra.body.venta_id, otra.body.total], [200, 0, 0, true, true, 501, 900]);
+      const cambiada = await cobrar(K, 2);
+      assert.deepEqual([cambiada.status, cambiada.ventas, cambiada.body.repetida, cambiada.body.mismos_productos], [200, 0, true, false]);
+      // Dos envios a la vez: el segundo no la ve al consultar, pero choca al reservar la clave.
+      db.state.clavesOcultas = 1;
+      const simultanea = await cobrar(K);
+      assert.deepEqual([simultanea.status, simultanea.ventas, simultanea.stock, simultanea.body.repetida], [200, 0, 0, true]);
+      // Anulada o de otra caja: no vale como cobro ni se registra con esa clave.
+      for (const cambio of [{ folio_ticket: 'ANULADA-1' }, { folio_ticket: '1', caja_id: 2 }]) {
+        Object.assign(db.state.claves.get(K), cambio);
+        const res = await cobrar(K);
+        assert.deepEqual([res.status, res.body.code, res.ventas], [409, 'CLAVE_USADA', 0]);
+      }
+      // Clave nueva, sin clave (pantalla vieja) o sin la tabla: se vende.
+      assert.equal((await cobrar('99999999-2222-4333-8444-555555555555')).ventas, 1);
+      assert.equal((await cobrar(undefined)).ventas, 1);
+      db.state.sinTablaClaves = true;
+      const sinTabla = await cobrar(K);
+      assert.deepEqual([sinTabla.status, sinTabla.ventas], [200, 1]);
+      db.state.sinTablaClaves = false;
+    });
+
     await t.test('ventas: el total lo pone el servidor', async () => {
       const vender = async (producto, as = 4) => {
         const res = await call('POST', '/api/sales', {
@@ -440,7 +487,7 @@ function cajaFalsa({ cart, producto, monto }) {
   const avisos = [];
   const campos = { 'bulk-product-grams': { value: '' }, 'bulk-product-total': { value: String(monto || '') } };
   const nada = () => {};
-  const fns = funcionesDePantalla(['roundClpAmount', 'formatSalesTicketMoney', 'sumarGranel', 'showSaleNotCharged', 'actualizarPreciosGranel', 'confirmBulkProductToCart'], {
+  const fns = funcionesDePantalla(['roundClpAmount', 'formatSalesTicketMoney', 'sumarGranel', 'showSaleNotCharged', 'showSaleNotice', 'actualizarPreciosGranel', 'confirmBulkProductToCart'], {
     cart, window: {}, bulkProductPopupContext: { product: producto }, bulkProductLastEditedField: 'total', selectedCartIndex: -1,
     document: { getElementById: (id) => campos[id] },
     parseWeightInputToGrams: Number, parseMoneyInputValue: Number, formatKgQuantity: String,

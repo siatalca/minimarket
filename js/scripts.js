@@ -1,5 +1,5 @@
 const API_URL = window.MinimarketApi.resolveApiBase();
-const FRONTEND_BUILD_VERSION = '20261229a';
+const FRONTEND_BUILD_VERSION = '20261229b';
 try {
     window.__MINIMARKET_BUILD = FRONTEND_BUILD_VERSION;
 } catch (_) {
@@ -221,7 +221,7 @@ function setupFrontendErrorReporting() {
     }
 
     function closeByDismiss() {
-        if (activeDialogOptions?.disableCancel) {
+        if (activeDialogOptions?.disableCancel || activeDialogOptions?.requireChoice) {
             return;
         }
         if (activeMode === 'prompt') {
@@ -247,6 +247,11 @@ function setupFrontendErrorReporting() {
             closeByDismiss();
         }
         if (ev.key === 'Enter') {
+            // requireChoice: hay que elegir un boton; un Enter de mas (o del lector) no decide.
+            if (activeDialogOptions?.requireChoice) {
+                if (![closeBtn, cancelBtn].includes(document.activeElement)) ev.preventDefault();
+                return;
+            }
             ev.preventDefault();
             if (activeMode === 'prompt') {
                 const value = String(inputEl.value || '');
@@ -350,6 +355,8 @@ function setupFrontendErrorReporting() {
                     inputEl.focus();
                     inputEl.select();
                     applyPromptValidationState();
+                } else if (opts.requireChoice) {
+                    document.activeElement?.blur?.();
                 } else {
                     closeBtn.focus();
                 }
@@ -977,7 +984,80 @@ function clearCartState() {
     const key = buildCartStorageKey();
     if (!key) return;
     window.CustomerCartLink?.clear();
+    markSaleKeyEmptied();
     localStorage.removeItem(key);
+}
+
+// Clave del cobro (M-071): pertenece al ticket y es la misma hasta que el servidor confirma la venta, aunque se
+// recargue la pagina o el ticket quede pendiente (F5). Asi, volver a cobrar tras un corte no registra otra venta.
+let saleKeyFallback = null; // por si localStorage falla
+
+function buildSaleKeyStorageKey() {
+    const key = buildCartStorageKey();
+    return key ? key.replace('cart_state_', 'sale_key_') : null;
+}
+
+function createSaleKey() {
+    if (window.crypto?.randomUUID) return window.crypto.randomUUID();
+    // Por http en la red local no existe randomUUID.
+    return Array.from(window.crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join('');
+}
+
+// Clave enviada y aun sin confirmar: { key, emptied }. emptied: el ticket se vacio despues, puede ser otro cliente.
+function readSaleKey() {
+    const storageKey = buildSaleKeyStorageKey();
+    let raw = null;
+    try {
+        raw = localStorage.getItem(storageKey);
+    } catch (_) {}
+    if (!raw && saleKeyFallback?.storageKey === storageKey) raw = saleKeyFallback.raw;
+    if (!raw) return null;
+    const [key, emptied] = raw.split('|');
+    return { key, emptied: emptied === 'vacio' };
+}
+
+function writeSaleKey(key, emptied = false) {
+    const storageKey = buildSaleKeyStorageKey();
+    const raw = key ? `${key}${emptied ? '|vacio' : ''}` : null;
+    saleKeyFallback = raw ? { storageKey, raw } : null;
+    try {
+        if (raw) localStorage.setItem(storageKey, raw);
+        else localStorage.removeItem(storageKey);
+    } catch (_) {}
+}
+
+function takeSaleKey() {
+    const pending = readSaleKey();
+    if (pending) return { ...pending, alreadySent: true };
+    const key = createSaleKey();
+    writeSaleKey(key);
+    return { key, emptied: false, alreadySent: false };
+}
+
+function clearSaleKey() {
+    writeSaleKey(null);
+}
+
+function markSaleKeyEmptied() {
+    const pending = readSaleKey();
+    if (pending && !pending.emptied) writeSaleKey(pending.key, true);
+}
+
+// El ticket se vacio despues del corte y se cobra lo mismo: solo la cajera sabe si es la misma venta.
+async function confirmSameSale(data) {
+    const question = `Hay una venta igual ya registrada (${describeRegisteredSale(data)}), que había quedado sin confirmar.\n¿Este cobro es esa misma venta o es de otro cliente?`;
+    if (typeof window.appConfirm === 'function') {
+        return window.appConfirm(question, 'warning', { title: 'Venta repetida', okText: 'Es la misma venta', cancelText: 'Es otro cliente', requireChoice: true });
+    }
+    return window.confirm(`${question}\nAceptar: es la misma. Cancelar: es otro cliente.`);
+}
+
+function describeRegisteredSale(data) {
+    const when = data.fecha ? new Date(data.fecha) : null;
+    const time = when && !Number.isNaN(when.getTime())
+        ? `, ${when.toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit' })}`
+        : '';
+    return `ticket ${data.folio_ticket || data.numero_ticket}, ${formatSalesTicketMoney(data.total)} en ${data.metodo_pago}${time}`;
 }
 
 function buildPendingTicketsStorageKey() {
@@ -1002,6 +1082,7 @@ function readPendingTicketsState() {
             created_at: String(row?.created_at || ''),
             cart: normalizeCartStateItems(row?.cart),
             carrito_cliente_id: normalizePendingCustomerCartId(row?.carrito_cliente_id),
+            clave_venta: row?.clave_venta || null, // cobro sin confirmar de este ticket (M-071)
         })).filter((row) => row.id && row.numero_ticket > 0 && Array.isArray(row.cart) && row.cart.length > 0);
     } catch (_) {
         return [];
@@ -1022,6 +1103,7 @@ function writePendingTicketsState(list) {
         created_at: String(row?.created_at || ''),
         cart: normalizeCartStateItems(row?.cart),
         carrito_cliente_id: normalizePendingCustomerCartId(row?.carrito_cliente_id),
+        clave_venta: row?.clave_venta || null,
     })).filter((row) => row.id && row.numero_ticket > 0 && row.cart.length > 0);
     localStorage.setItem(key, JSON.stringify(normalized));
     renderPendingTicketsInlineStrip();
@@ -1203,10 +1285,12 @@ async function leaveCurrentTicketAsPending() {
         created_at: new Date().toISOString(),
         cart: normalizeCartStateItems(cart),
         carrito_cliente_id: window.CustomerCartLink?.get() || null,
+        clave_venta: readSaleKey(),
     };
 
     const updatedPending = [newPendingRow, ...pendingTickets.filter((row) => Number(row.numero_ticket || 0) !== currentTicket)];
     writePendingTicketsState(updatedPending);
+    clearSaleKey(); // se fue con el ticket pendiente
 
     const nextTicket = getNextAvailableSalesTicketNumber(updatedPending);
     setDisplayedTicketNumber(nextTicket);
@@ -1251,6 +1335,7 @@ async function resumePendingTicketById(pendingId) {
             created_at: new Date().toISOString(),
             cart: currentCartSnapshot,
             carrito_cliente_id: window.CustomerCartLink?.get() || null,
+            clave_venta: readSaleKey(),
         };
         remaining = [
             autoPendingRow,
@@ -1260,6 +1345,7 @@ async function resumePendingTicketById(pendingId) {
     writePendingTicketsState(remaining);
 
     cart = normalizeCartStateItems(pending.cart);
+    writeSaleKey(pending.clave_venta?.key, pending.clave_venta?.emptied);
     window.CustomerCartLink?.set(pending.carrito_cliente_id);
     selectedCartIndex = -1;
     setDisplayedTicketNumber(pending.numero_ticket);
@@ -5193,11 +5279,31 @@ async function showSaleNotCharged(message, title) {
     resetPaymentInputs();
     updateCartUI();
     if (typeof cerrarPopUp === 'function') cerrarPopUp('miPopUp');
+    await showSaleNotice(message, title);
+}
+
+async function showSaleNotice(message, title) {
     if (typeof window.appAlert === 'function') {
         await window.appAlert(message, 'warning', { title, okText: 'Entendido' });
     } else {
         alert(message);
     }
+}
+
+// La venta que habia quedado sin confirmar si se registro, pero lo que hay en el ticket es otra cosa.
+async function finishPreviousSale(data, pendingText = 'Este ticket tiene otros productos o cantidades y no se cobró. Si incluye productos de esa venta, quítalos antes de cobrar.') {
+    clearSaleKey();
+    const nextTicket = Number(data.next_ticket);
+    if (nextTicket > 0) {
+        document.getElementById('nticket').textContent = String(nextTicket);
+        setStoredTicketCounter(nextTicket);
+    }
+    setLocalShiftHasSales(true);
+    clearPendingTicketCounterSync();
+    await showSaleNotCharged(
+        `La venta anterior sí quedó registrada (${describeRegisteredSale(data)}).\n${pendingText}`,
+        'Venta anterior registrada'
+    );
 }
 
 function invalidateSalesPromotionRulesCache() {
@@ -7106,6 +7212,7 @@ function updateCartUI() {
     if (selectedCartIndex >= cart.length) {
         selectedCartIndex = -1;
     }
+    if (!cart.length) markSaleKeyEmptied();
     if (cart.length > 0 && salesPromotionRulesByProduct.size === 0 && salesPromotionRulesLastSyncAt === 0 && !salesPromotionRulesLoadPromise) {
         loadSalesPromotionRules()
             .then(() => {
@@ -7737,10 +7844,13 @@ async function finalizeSale(printReceipt = true) {
     const currentTicketNumber = Number.parseInt(num_ticket.textContent, 10) || 1;
     const storedTicketCounter = Number(getStoredTicketCounter() || 0);
     let num_tic = Math.max(currentTicketNumber + 1, storedTicketCounter || 0);
+    const saleKey = takeSaleKey();
+    venta.clave_venta = saleKey.key;
 
     try {
         const response = await fetch(API_URL+'api/sales', {
             method: 'POST',
+            mmSinAvisoRed: true, // el aviso de abajo explica que hacer
             headers: {
                 ...withAuthHeaders({
                     'Content-Type': 'application/json',
@@ -7751,13 +7861,24 @@ async function finalizeSale(printReceipt = true) {
 
         if (response.ok) {
             const data = await response.json();
-            const saleChange = calculateSaleChangeAmount(totalAmount, metodo_pago);
+            if (data.repetida && !data.mismos_productos) {
+                await finishPreviousSale(data);
+                return;
+            }
+            if (data.repetida && saleKey.emptied && !(await confirmSameSale(data))) {
+                await finishPreviousSale(data, 'Este ticket es de otro cliente y todavía no se cobró: vuelve a cobrar.');
+                return;
+            }
+            // Si ya estaba registrada, valen el total y el medio de pago que quedaron.
+            const paidTotal = data.repetida ? Number(data.total) : totalAmount;
+            const paidMethod = data.repetida ? data.metodo_pago : metodo_pago;
+            const saleChange = calculateSaleChangeAmount(paidTotal, paidMethod);
             const lastTicketInfo = {
                 id_venta: Number(data?.venta_id || 0),
                 numero_ticket: Number(data?.numero_ticket || 0),
                 folio_ticket: String(data?.folio_ticket || data?.numero_ticket || '').trim(),
-                metodo_pago: metodo_pago,
-                total: Number(totalAmount || 0),
+                metodo_pago: paidMethod,
+                total: Number(paidTotal || 0),
                 vuelto: Number(saleChange || 0),
                 vuelto_text: formatSalesTicketMoney(saleChange),
                 updated_at: new Date().toISOString(),
@@ -7774,11 +7895,19 @@ async function finalizeSale(printReceipt = true) {
             setLocalShiftHasSales(true);
             clearPendingTicketCounterSync();
             cart = []; // Vaciar el carrito
+            clearSaleKey();
             clearPaymentWarning();
             updateCartUI();
             resetPaymentInputs();
             if (typeof cerrarPopUp === 'function') {
                 cerrarPopUp('miPopUp');
+            }
+
+            if (data.repetida && saleKey.alreadySent) {
+                await showSaleNotice(
+                    `Esta venta ya había quedado registrada (${describeRegisteredSale(data)}). No se cobró otra vez.`,
+                    'Venta ya registrada'
+                );
             }
 
             if (printReceipt) {
@@ -7802,12 +7931,16 @@ async function finalizeSale(printReceipt = true) {
             if (error.code === 'PRECIO_CAMBIADO' && Array.isArray(error.productos)) {
                 await actualizarPreciosGranel(error.productos);
             } else {
-                alert(`Error: ${error.error}`);
+                if (error.code === 'CLAVE_USADA') clearSaleKey();
+                alert(`Error: ${error.error || error.message}`);
             }
         }
     } catch (error) {
         console.error("Error al finalizar la venta:", error);
-        alert("No se pudo finalizar la venta. Inténtelo de nuevo.");
+        await showSaleNotice(
+            'Se cortó la conexión y no se sabe si la venta quedó registrada.\nRevisa la conexión y vuelve a cobrar este mismo ticket: si ya quedó registrada, no se cobrará otra vez.',
+            'Venta sin confirmar'
+        );
     } finally {
         isFinalizingSale = false;
         if (finalizeBtn) finalizeBtn.disabled = false;
