@@ -15,6 +15,8 @@
   const HASTA = new Date(2027, 1, 1).getTime(); // primer instante en que ya no se muestra
   const ESPERA_MS = 600;       // el Enter del inicio de sesión no debe cerrar el saludo sin verlo
   const RAFAGA_LECTOR_MS = 80; // un Enter pegado a otra tecla viene del lector de códigos
+  const PAUSA_CIERRE_MS = 500; // un doble Enter no debe aceptar la apertura de turno que queda detrás
+  const TECLAS_CIERRE = ['Enter', 'Escape', ' '];
   const CONFETI_MS = 12000;
 
   const clave = (idUsuario) => `saludo_2027_visto_${idUsuario}`;
@@ -29,11 +31,15 @@
   // Devuelve 'cerrar', 'ignorar' (se descarta) o 'navegador' (recargar, atajos del navegador).
   function accionTecla(ev, estado) {
     if (ev.ctrlKey || ev.metaKey || ev.altKey || ['F5', 'F11'].includes(ev.key)) return 'navegador';
-    const cierra = ev.key === 'Enter' || ev.key === 'Escape';
-    if (!cierra || ev.repeat) return 'ignorar';
+    if (!TECLAS_CIERRE.includes(ev.key) || ev.repeat) return 'ignorar';
     if (ev.ahora - estado.abierto < ESPERA_MS) return 'ignorar';
-    if (ev.key === 'Enter' && ev.ahora - estado.ultimaLetra < RAFAGA_LECTOR_MS) return 'ignorar';
+    if (ev.key !== 'Escape' && ev.ahora - estado.ultimaLetra < RAFAGA_LECTOR_MS) return 'ignorar';
     return 'cerrar';
+  }
+
+  // Ya cerrado: se descarta el segundo toque o la tecla que sigue apretada.
+  function sobraTrasCerrar(ev, cerrado) {
+    return TECLAS_CIERRE.includes(ev.key) && (Boolean(ev.repeat) || ev.ahora - cerrado < PAUSA_CIERRE_MS);
   }
 
   const ESTILO = `
@@ -147,20 +153,36 @@
     capa.querySelector('.s27-hola').textContent = nombre ? `Hola, ${nombre}` : '';
     const boton = capa.querySelector('button');
 
-    const estado = { abierto: Date.now(), ultimaLetra: 0 };
+    const estado = { abierto: Date.now(), ultimaLetra: 0, cerrado: 0 };
     let detenerConfeti = () => {};
     let focoPrevio = doc.activeElement;
     let abierto = true;
 
-    const alEnfocar = (ev) => { if (!capa.contains(ev.target)) focoPrevio = ev.target; };
+    // El foco vuelve al botón para que nada se escriba detrás; con tope, por si la pantalla de ventas insiste.
+    let devoluciones = 0;
+    const alEnfocar = (ev) => {
+      if (capa.contains(ev.target)) return;
+      focoPrevio = ev.target;
+      devoluciones += 1;
+      if (devoluciones <= 20) boton.focus();
+    };
     // Van en window y en captura para que la tecla no llegue a la venta ni a la apertura de turno que está detrás.
     const alSoltar = (ev) => {
       ev.stopImmediatePropagation();
       if (!abierto) win.removeEventListener('keyup', alSoltar, true);
     };
     const alPresionar = (ev) => {
-      if (!doc.contains(capa)) { cerrar(); return; }
       const ahora = Date.now();
+      if (!abierto) {
+        if (sobraTrasCerrar({ key: ev.key, repeat: ev.repeat, ahora }, estado.cerrado)) {
+          ev.stopImmediatePropagation();
+          ev.preventDefault();
+        } else if (ahora - estado.cerrado >= PAUSA_CIERRE_MS) {
+          win.removeEventListener('keydown', alPresionar, true);
+        }
+        return;
+      }
+      if (!doc.contains(capa)) { cerrar(); return; }
       const accion = accionTecla({
         key: ev.key, repeat: ev.repeat, ctrlKey: ev.ctrlKey, metaKey: ev.metaKey, altKey: ev.altKey, ahora,
       }, estado);
@@ -174,7 +196,7 @@
     function cerrar(conTecla) {
       if (!abierto) return;
       abierto = false;
-      win.removeEventListener('keydown', alPresionar, true);
+      estado.cerrado = Date.now(); // alPresionar se retira solo, pasada la pausa
       if (!conTecla) win.removeEventListener('keyup', alSoltar, true);
       doc.removeEventListener('focusin', alEnfocar, true);
       capa.remove();
@@ -197,5 +219,5 @@
     return true;
   }
 
-  return { iniciar, quitar, debeMostrar, accionTecla, clave };
+  return { iniciar, quitar, debeMostrar, accionTecla, sobraTrasCerrar, clave };
 });

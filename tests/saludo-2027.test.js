@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 
-const { debeMostrar, accionTecla, clave, iniciar } = require('../js/saludo_2027.js');
+const { debeMostrar, accionTecla, sobraTrasCerrar, clave, iniciar } = require('../js/saludo_2027.js');
 
 function memoria(datos = {}) {
   const mapa = new Map(Object.entries(datos));
@@ -42,6 +42,13 @@ test('Enter y Escape cierran; el lector, la repeticion y el Enter del login no',
   assert.equal(accionTecla({ key: 'Enter', ahora: 5000 }, { abierto: 1000, ultimaLetra: 4990 }), 'ignorar');
   assert.equal(accionTecla({ key: 'F12', ahora: 5000 }, estado), 'ignorar');
   assert.equal(accionTecla({ key: 'F5', ahora: 5000 }, estado), 'navegador');
+});
+
+test('tras cerrar, un doble Enter o un Enter apretado no llega a la apertura de turno', () => {
+  assert.equal(sobraTrasCerrar({ key: 'Enter', ahora: 5200 }, 5000), true);
+  assert.equal(sobraTrasCerrar({ key: 'Enter', repeat: true, ahora: 9000 }, 5000), true);
+  assert.equal(sobraTrasCerrar({ key: 'Enter', ahora: 5500 }, 5000), false);
+  assert.equal(sobraTrasCerrar({ key: '7', ahora: 5100 }, 5000), false);
 });
 
 test('si el equipo no deja guardar, no llega a mostrarse', () => {
