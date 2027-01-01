@@ -1,4 +1,4 @@
-<script src="./js/saludo_2027.js?v=20270101c"></script>
+<script src="./js/saludo_2027.js?v=20270101d"></script>
 <script src="./js/product_name_display.js?v=20260923a"></script>
 <script src="./js/ticket_print_method.js?v=20261003b"></script>
 <script src="./js/html_escape.js?v=20261112a"></script>

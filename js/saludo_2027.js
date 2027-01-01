@@ -147,7 +147,7 @@
     capa.setAttribute('aria-labelledby', `${ID}-titulo`);
     capa.innerHTML = `<style>${ESTILO}</style><canvas aria-hidden="true"></canvas>
       <div class="s27-caja"><p class="s27-hola"></p><h1 id="${ID}-titulo">¡Feliz Año Nuevo <span>2027!</span></h1>
-      <p class="s27-texto">Te deseamos un año lleno de salud, alegría y buenas ventas.</p>
+      <p class="s27-texto"><strong>SIA</strong> saluda a todos los trabajadores del minimarket y les desea un año lleno de salud, alegría y buenas ventas.</p>
       <button type="button">Continuar</button></div>`;
     const nombre = String(storage.getItem('username') || '').trim();
     capa.querySelector('.s27-hola').textContent = nombre ? `Hola, ${nombre}` : '';
