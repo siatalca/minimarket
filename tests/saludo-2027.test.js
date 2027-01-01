@@ -51,6 +51,50 @@ test('tras cerrar, un doble Enter o un Enter apretado no llega a la apertura de 
   assert.equal(sobraTrasCerrar({ key: '7', ahora: 5100 }, 5000), false);
 });
 
+// Ventana minima para probar las teclas de punta a punta.
+function ventanaFalsa() {
+  const oyentes = { keydown: new Set(), keyup: new Set() };
+  const nodo = () => ({ setAttribute() {}, addEventListener() {}, focus() {}, textContent: '' });
+  const partes = { button: nodo(), '.s27-hola': nodo(), canvas: nodo() };
+  let puesta = false;
+  const capa = { ...nodo(), querySelector: (s) => partes[s], contains: () => false, remove: () => { puesta = false; } };
+  const body = { appendChild: () => { puesta = true; } };
+  const win = {
+    localStorage: memoria({ id_user: '7' }),
+    document: {
+      body, activeElement: body, createElement: () => capa, contains: () => puesta, addEventListener() {}, removeEventListener() {},
+    },
+    addEventListener: (tipo, f) => oyentes[tipo].add(f),
+    removeEventListener: (tipo, f) => oyentes[tipo].delete(f),
+    matchMedia: () => ({ matches: true }),
+  };
+  const pasa = (key) => { // true si la tecla llega al sistema
+    let llega = true;
+    [...oyentes.keydown].forEach((f) => f({ key, preventDefault() {}, stopImmediatePropagation() { llega = false; } }));
+    return llega;
+  };
+  return { win, pasa, abierta: () => puesta };
+}
+
+test('un codigo escaneado justo tras cerrar llega completo, con su Enter', () => {
+  const ahora = Date.now;
+  let reloj = EN_FECHA;
+  Date.now = () => reloj;
+  try {
+    const { win, pasa, abierta } = ventanaFalsa();
+    assert.equal(iniciar(win), true);
+    reloj += 1000;
+    assert.equal(pasa('Enter'), false);
+    assert.equal(abierta(), false);
+    reloj += 100;
+    assert.equal(pasa('Enter'), false); // doble Enter
+    reloj += 100;
+    assert.deepEqual(['7', '8', 'Enter'].map(pasa), [true, true, true]);
+  } finally {
+    Date.now = ahora;
+  }
+});
+
 test('si el equipo no deja guardar, no llega a mostrarse', () => {
   const storage = memoria({ id_user: '7' });
   storage.setItem = () => { throw new Error('lleno'); };

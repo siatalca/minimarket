@@ -177,7 +177,7 @@
         if (sobraTrasCerrar({ key: ev.key, repeat: ev.repeat, ahora }, estado.cerrado)) {
           ev.stopImmediatePropagation();
           ev.preventDefault();
-        } else if (ahora - estado.cerrado >= PAUSA_CIERRE_MS) {
+        } else { // ya es trabajo normal, también un código del lector: su Enter final debe pasar
           win.removeEventListener('keydown', alPresionar, true);
         }
         return;
@@ -196,7 +196,7 @@
     function cerrar(conTecla) {
       if (!abierto) return;
       abierto = false;
-      estado.cerrado = Date.now(); // alPresionar se retira solo, pasada la pausa
+      estado.cerrado = Date.now(); // alPresionar se retira solo con la próxima tecla normal
       if (!conTecla) win.removeEventListener('keyup', alSoltar, true);
       doc.removeEventListener('focusin', alEnfocar, true);
       capa.remove();
